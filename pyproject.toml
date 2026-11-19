@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gfeature-openfeature-provider"
+version = "0.1.0a1"
+description = "GFeature OpenFeature Provider for Python"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+authors = [{name = "The GFeature Authors"}]
+dependencies = [
+  "cryptography>=42,<50",
+  "openfeature-sdk==0.10.0",
+  "opentelemetry-api>=1.44.0,<2",
+  "rfc8785==0.1.4",
+]
+
+[project.urls]
+Repository = "https://github.com/GuanceCloud/gfeature-python"
+
+[project.optional-dependencies]
+test = [
+  "build>=1.2,<2",
+  "mypy>=1.16,<2",
+  "opentelemetry-sdk==1.44.0",
+  "pytest>=8.4,<10",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+gfeature = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.mypy]
+python_version = "3.10"
+packages = ["gfeature"]
+strict = true
+warn_unused_ignores = false

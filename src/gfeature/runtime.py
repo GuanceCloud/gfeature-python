@@ -1,0 +1,421 @@
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, BinaryIO
+from urllib.parse import quote
+
+from .cache import load_cache, save_cache
+from .config import Config, Mode
+from .diagnostics import Diagnostics, ProviderState, SnapshotSource
+from .revision import changed_flag_keys, same_revision
+from .resolution import Resolution, error_resolution
+from .revision_guard import checkpoint_for_snapshot
+from .snapshot import Snapshot
+from .telemetry import Telemetry
+from .transport import Transport
+from .workers import DeliveryWorkers
+
+
+@dataclass(frozen=True)
+class RuntimeEvents:
+    stale: Callable[[str], None]
+    ready: Callable[[int], None]
+    changed: Callable[[list[str], int], None]
+    error: Callable[[str], None]
+
+
+class SnapshotRuntime:
+    def __init__(
+        self, config: Config, telemetry: Telemetry, events: RuntimeEvents
+    ) -> None:
+        self.config = config
+        self.telemetry = telemetry
+        self.transport = Transport(config)
+        self.logger: logging.Logger = config.logger or logging.getLogger("gfeature")
+        self._events = events
+        self._state_lock = threading.RLock()
+        self._refresh_lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
+        self._workers: DeliveryWorkers | None = None
+        self._stream: BinaryIO | None = None
+        self._snapshot: Snapshot | None = None
+        self._loaded_at: datetime | None = None
+        self._last_refresh: datetime | None = None
+        self._source = SnapshotSource.NONE
+        self._stale = False
+        self._initialized = False
+        self._stopping = False
+        self._closed = False
+        self._last_error = ""
+        self._last_error_at: datetime | None = None
+        self._last_error_operation = ""
+        self._sse_connected = False
+        self._last_sse_event: datetime | None = None
+        self._last_sse_connect: datetime | None = None
+        self._trusted_keys = dict(config.trusted_signing_keys)
+        if config.initial_snapshot is not None:
+            snapshot = Snapshot(config.initial_snapshot)
+            self._verify_scope(snapshot)
+            snapshot.verify(self._trusted_keys, config.require_signed_snapshots)
+            self._snapshot = snapshot
+            self._loaded_at = _now()
+            self._source = SnapshotSource.INITIAL
+
+    @property
+    def quoted_project(self) -> str:
+        return quote(self.config.project, safe="")
+
+    @property
+    def quoted_environment(self) -> str:
+        return quote(self.config.environment, safe="")
+
+    @property
+    def stopping(self) -> bool:
+        workers = self._workers
+        return self._stopping or (workers is not None and workers.stopping)
+
+    def initialize(self) -> bool:
+        with self._lifecycle_lock:
+            if self._closed:
+                raise RuntimeError("provider is shut down")
+            if self._initialized:
+                return self._stale
+            self._stopping = False
+            if self.config.mode is Mode.REMOTE_OFREP:
+                self._initialized = True
+                self._last_refresh = _now()
+                return False
+            initial = self.current_snapshot()
+            if initial is not None:
+                self._guard_snapshot(initial)
+            self._load_cache()
+            if self.config.endpoint:
+                try:
+                    self.refresh(emit_events=False)
+                except Exception as error:
+                    if self.current_snapshot() is None:
+                        raise RuntimeError(
+                            f"initial snapshot refresh failed: {error}"
+                        ) from error
+            if self.current_snapshot() is None:
+                raise RuntimeError("no valid snapshot is available")
+            with self._state_lock:
+                if self._last_refresh is None:
+                    self._last_refresh = self._loaded_at or _now()
+                if not self.config.endpoint and self._source is SnapshotSource.CACHE:
+                    self._mark_failure_locked(
+                        "refresh", "using cached snapshot without an endpoint"
+                    )
+                    self._stale = True
+                self._initialized = True
+            if self.config.endpoint:
+                self._workers = DeliveryWorkers(self)
+                self._workers.start()
+            return self._stale
+
+    def shutdown(self) -> None:
+        with self._lifecycle_lock:
+            self._closed = True
+            if not self._initialized and self._workers is None:
+                return
+            self._stopping = True
+            self._initialized = False
+            workers = self._workers
+            if workers is not None:
+                workers.stop()
+            with self._refresh_lock:
+                pass
+            self._workers = None
+            self._stopping = False
+            self.set_sse_connected(False)
+
+    def ready_for_evaluation(self) -> bool:
+        with self._lifecycle_lock:
+            return self._initialized and not self._closed
+
+    def is_closed(self) -> bool:
+        with self._lifecycle_lock:
+            return self._closed
+
+    def refresh(self, emit_events: bool = True) -> None:
+        if self._closed:
+            raise RuntimeError("provider is shut down")
+        if not self.config.endpoint:
+            raise RuntimeError("refresh requires an endpoint")
+        error: Exception | None = None
+        with self.telemetry.operation("gfeature.snapshot.refresh") as finish:
+            try:
+                with self._refresh_lock:
+                    if self._closed:
+                        raise RuntimeError("provider is shut down")
+                    self._fetch_snapshot(emit_events)
+            except Exception as caught:
+                error = caught
+                self._mark_refresh_failure(caught, emit_events)
+                raise
+            finally:
+                if finish:
+                    finish(error)
+
+    def evaluate(
+        self, flag_key: str, default_value: Any, context: dict[str, Any]
+    ) -> Resolution:
+        if not self.ready_for_evaluation():
+            return error_resolution(
+                default_value, "PROVIDER_NOT_READY", "provider is not initialized"
+            )
+        with self._state_lock:
+            snapshot = self._snapshot
+            loaded_at = self._loaded_at
+            last_refresh = self._last_refresh
+            stale = self._stale
+        if snapshot is None:
+            return error_resolution(
+                default_value, "PROVIDER_NOT_READY", "provider has no usable snapshot"
+            )
+        now = _now()
+        if stale and last_refresh is not None:
+            stale_age = (now - last_refresh).total_seconds()
+            if stale_age < 0 or stale_age > self.config.max_stale:
+                return error_resolution(
+                    default_value, "GENERAL", "snapshot exceeded max stale duration"
+                )
+        resolution = snapshot.evaluate(flag_key, default_value, context)
+        if stale and not resolution.error_code:
+            resolution.reason = "STALE"
+        if loaded_at is not None:
+            resolution.metadata["gfeature.snapshot_age_ms"] = max(
+                0, int((now - loaded_at).total_seconds() * 1000)
+            )
+        return resolution
+
+    def current_snapshot(self) -> Snapshot | None:
+        with self._state_lock:
+            return self._snapshot
+
+    def diagnostics(self) -> Diagnostics:
+        with self._state_lock:
+            state = ProviderState.NOT_READY
+            if self._stopping:
+                state = ProviderState.STOPPING
+            elif self._initialized and self._stale:
+                state = ProviderState.STALE
+            elif self._initialized:
+                state = ProviderState.READY
+            return Diagnostics(
+                state=state,
+                mode=self.config.mode,
+                project=self.config.project,
+                environment=self.config.environment,
+                revision=self._snapshot.revision if self._snapshot else 0,
+                etag=self._snapshot.etag if self._snapshot else "",
+                snapshot_source=self._source,
+                loaded_at=self._loaded_at,
+                last_refresh_at=self._last_refresh,
+                last_error=self._last_error,
+                last_error_at=self._last_error_at,
+                last_error_operation=self._last_error_operation,
+                sse_connected=self._sse_connected,
+                last_sse_event_at=self._last_sse_event,
+            )
+
+    def update_trusted_signing_keys(self, keys: Mapping[str, Any]) -> None:
+        if self._closed:
+            raise RuntimeError("provider is shut down")
+        next_keys = dict(keys)
+        for key_id, value in next_keys.items():
+            if not key_id or not (
+                hasattr(value, "verify")
+                or isinstance(value, bytes) and len(value) == 32
+            ):
+                raise ValueError(f"trusted signing key {key_id!r} is invalid")
+        with self._refresh_lock:
+            if self._closed:
+                raise RuntimeError("provider is shut down")
+            snapshot = self.current_snapshot()
+            if snapshot is not None:
+                snapshot.verify(next_keys, self.config.require_signed_snapshots)
+            with self._state_lock:
+                self._trusted_keys = next_keys
+
+    def set_stream(self, stream: BinaryIO | None) -> None:
+        with self._state_lock:
+            self._stream = stream
+
+    def close_stream(self) -> None:
+        with self._state_lock:
+            stream = self._stream
+            self._stream = None
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    def sse_connected_at(self) -> datetime | None:
+        with self._state_lock:
+            return self._last_sse_connect
+
+    def set_sse_connected(self, connected: bool) -> None:
+        with self._state_lock:
+            self._sse_connected = connected
+            if connected:
+                self._last_sse_connect = _now()
+                self._clear_error_locked("sse")
+
+    def record_sse_event(self, event_type: str) -> None:
+        with self._state_lock:
+            self._last_sse_event = _now()
+        self.telemetry.record_sse_event(event_type)
+
+    def record_error(self, operation: str, error: Exception) -> None:
+        with self._state_lock:
+            self._mark_failure_locked(operation, str(error))
+        self.logger.warning("gfeature operation failed: %s", error)
+
+    def clear_error(self, operation: str) -> None:
+        with self._state_lock:
+            self._clear_error_locked(operation)
+
+    def _load_cache(self) -> None:
+        with self._refresh_lock:
+            try:
+                cached = load_cache(self.config, self._trusted_keys)
+            except Exception as error:
+                self.logger.warning("gfeature cache load failed: %s", error)
+                return
+            if cached is None:
+                return
+            snapshot, modified_at = cached
+            with self._state_lock:
+                if self._snapshot is not None and self._snapshot.revision >= snapshot.revision:
+                    return
+            self._guard_snapshot(snapshot)
+            with self._state_lock:
+                if self._snapshot is not None and self._snapshot.revision >= snapshot.revision:
+                    return
+                self._snapshot = snapshot
+                self._loaded_at = modified_at
+                self._source = SnapshotSource.CACHE
+
+    def _fetch_snapshot(self, emit_events: bool) -> None:
+        current = self.current_snapshot()
+        headers: dict[str, str] = {}
+        if current is not None and current.etag:
+            headers["If-None-Match"] = current.etag
+        response = self.transport.request_json(
+            "GET",
+            self.config.runtime_url("/snapshot") if self.config.client_token else
+            f"{self.config.endpoint}/api/v1/runtime/projects/{self.quoted_project}"
+            f"/environments/{self.quoted_environment}/snapshot",
+            extra_headers=headers,
+        )
+        if self._closed:
+            raise RuntimeError("provider is shut down")
+        if response.status == 304:
+            if current is None:
+                raise RuntimeError("snapshot endpoint returned 304 without a current snapshot")
+            self._mark_refresh_success(current.revision, SnapshotSource.ENDPOINT, emit_events)
+            return
+        if response.status != 200:
+            raise RuntimeError(f"snapshot endpoint returned HTTP {response.status}")
+        snapshot = Snapshot.from_json(response.body)
+        snapshot.verify(self._trusted_keys, self.config.require_signed_snapshots)
+        self._verify_scope(snapshot)
+        if current is not None and snapshot.revision < current.revision:
+            raise RuntimeError(
+                f"snapshot revision regressed from {current.revision} to {snapshot.revision}"
+            )
+        if (
+            current is not None
+            and snapshot.revision == current.revision
+            and not same_revision(current, snapshot)
+        ):
+            raise RuntimeError(
+                f"snapshot revision {snapshot.revision} changed immutable content"
+            )
+        self._guard_snapshot(snapshot)
+        with self._state_lock:
+            previous = self._snapshot
+            was_stale = self._stale
+            self._snapshot = snapshot
+            self._loaded_at = _now()
+            self._last_refresh = _now()
+            self._stale = False
+            self._source = SnapshotSource.ENDPOINT
+            self._clear_error_locked("refresh")
+        if emit_events and was_stale:
+            self._events.ready(snapshot.revision)
+        if (
+            emit_events
+            and previous is not None
+            and previous.revision != snapshot.revision
+        ):
+            self._events.changed(changed_flag_keys(previous, snapshot), snapshot.revision)
+        try:
+            save_cache(self.config, snapshot, self._trusted_keys)
+        except Exception as error:
+            self.logger.warning("gfeature cache write failed: %s", error)
+
+    def _mark_refresh_success(
+        self, revision: int, source: SnapshotSource, emit_events: bool
+    ) -> None:
+        with self._state_lock:
+            was_stale = self._stale
+            self._last_refresh = _now()
+            self._stale = False
+            self._source = source
+            self._clear_error_locked("refresh")
+        if emit_events and was_stale:
+            self._events.ready(revision)
+
+    def _mark_refresh_failure(self, error: Exception, emit_events: bool) -> None:
+        with self._state_lock:
+            had_snapshot = self._snapshot is not None
+            was_stale = self._stale
+            self._stale = had_snapshot
+            self._mark_failure_locked("refresh", str(error))
+        self.logger.warning("gfeature snapshot refresh failed: %s", error)
+        if emit_events and had_snapshot and not was_stale:
+            self._events.stale(str(error))
+        elif emit_events and not had_snapshot:
+            self._events.error(str(error))
+
+    def _mark_failure_locked(self, operation: str, message: str) -> None:
+        self._last_error = message
+        self._last_error_at = _now()
+        self._last_error_operation = operation
+
+    def _clear_error_locked(self, operation: str) -> None:
+        if self._last_error_operation == operation:
+            self._last_error = ""
+            self._last_error_at = None
+            self._last_error_operation = ""
+
+    def _verify_scope(self, snapshot: Snapshot) -> None:
+        if (
+            snapshot.project != self.config.project
+            or snapshot.environment != self.config.environment
+        ):
+            raise ValueError(
+                f"snapshot scope is {snapshot.project}/{snapshot.environment}, "
+                f"want {self.config.project}/{self.config.environment}"
+            )
+
+    def _guard_snapshot(self, snapshot: Snapshot) -> None:
+        guard = self.config.snapshot_revision_guard
+        if guard is None:
+            return
+        try:
+            guard.check_and_advance(checkpoint_for_snapshot(snapshot))
+        except Exception as error:
+            raise RuntimeError(
+                f"snapshot revision guard rejected checkpoint: {error}"
+            ) from error
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
