@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import copy
 import json
 import os
@@ -259,14 +260,8 @@ def test_sse_refresh_cache_and_revision_immutability(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
 
-    cached = GFeatureProvider(
-        Config(
-            project="conformance",
-            environment="test",
-            cache_dir=tmp_path,
-            telemetry=TelemetryConfig(disabled=True),
-        )
-    )
+    config = _config(server, tmp_path, disable_sse=True)
+    cached = GFeatureProvider(config)
     try:
         cached.initialize(EvaluationContext())
         assert cached.diagnostics().state is ProviderState.STALE
@@ -274,6 +269,13 @@ def test_sse_refresh_cache_and_revision_immutability(tmp_path: Path) -> None:
         assert cached.resolve_integer_details("disabled", 99).reason == "STALE"
     finally:
         cached.shutdown()
+    for other_config in (replace(config, endpoint=config.endpoint + "/other"), replace(config, api_key="other")):
+        other = GFeatureProvider(other_config)
+        try:
+            with pytest.raises(ProviderNotReadyError):
+                other.initialize(EvaluationContext())
+        finally:
+            other.shutdown()
 
 
 def _snapshot(revision: int, etag: str, value: int) -> dict[str, Any]:

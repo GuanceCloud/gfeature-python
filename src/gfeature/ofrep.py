@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
@@ -78,6 +79,10 @@ class OfrepClient:
                 "PARSE_ERROR",
                 "remote evaluation returned an invalid flag key",
             )
+        if "value" not in result and (
+            result.get("variant") is not None or result.get("reason") not in (None, "", "DEFAULT", "UNKNOWN")
+        ):
+            return error_resolution(default_value, "PARSE_ERROR", "remote evaluation selected a result without a value")
         if "value" in result:
             try:
                 validate_json_value(result["value"], "remote value")
@@ -124,6 +129,10 @@ def _context_value(
     if isinstance(value, str):
         validate_json_value(value, "evaluation context")
         return value
+    if isinstance(value, datetime) and value.utcoffset() is not None:
+        utc = value.astimezone(timezone.utc).replace(tzinfo=None)
+        encoded = utc.isoformat()
+        return (encoded.rstrip("0") if utc.microsecond else encoded) + "Z"
     if hasattr(value, "isoformat"):
         encoded = value.isoformat()
         if isinstance(encoded, str):

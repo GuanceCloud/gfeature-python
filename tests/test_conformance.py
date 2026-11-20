@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
 from gfeature import Snapshot, seal_snapshot
-from gfeature.revision import changed_flag_keys
+from gfeature.revision import changed_flag_keys, same_revision
 
 ROOT = Path(__file__).parents[1]
 
@@ -75,6 +75,36 @@ def test_revision_v1_shared_vector() -> None:
     current = Snapshot(vector["current"])
     next_snapshot = Snapshot(vector["next"])
     assert changed_flag_keys(current, next_snapshot) == vector["expectedChanged"]
+
+
+@pytest.mark.parametrize("in_segment", [False, True])
+def test_revision_distinguishes_boolean_and_numeric_rule_values(in_segment: bool) -> None:
+    data = _vector_snapshot()
+    rule = data["flags"]["segment-window"]["rules"][0]
+    condition = {"attribute": "eligible", "operator": "equals", "value": True}
+    if in_segment:
+        data["segments"]["beta"]["conditions"] = [condition]
+    else:
+        rule["conditions"] = [condition]
+    current = Snapshot(data)
+    condition["value"] = 1
+    numeric = Snapshot(data)
+    assert not same_revision(current, numeric)
+    data["revision"] += 1
+    assert changed_flag_keys(current, Snapshot(data)) == ["prerequisite", "segment-window"]
+    condition["value"] = 1.0
+    assert changed_flag_keys(numeric, Snapshot(data)) == []
+
+
+def test_time_window_offset() -> None:
+    data = _vector_snapshot()
+    window = data["flags"]["microsecond-window"]["rules"][0]["timeWindow"]
+    for offset in ["+08:60", "-24:00"]:
+        window["start"] = "2026-01-01T00:00:00" + offset
+        with pytest.raises(ValueError, match="time window start"):
+            Snapshot(data)
+    window["start"] = "2026-01-01T00:00:00+09:00"
+    Snapshot(data)
 
 
 def test_malformed_scalar_types_are_not_coerced() -> None:

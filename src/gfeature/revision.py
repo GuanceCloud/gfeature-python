@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import deque
 from typing import Any
 
+from .evaluator import values_equal
 from .snapshot import Snapshot
 
 
@@ -16,7 +17,7 @@ def same_revision(current: Snapshot, candidate: Snapshot) -> bool:
     if not current.etag:
         left.pop("etag", None)
         right.pop("etag", None)
-    return left == right
+    return values_equal(left, right)
 
 
 def changed_flag_keys(current: Snapshot, candidate: Snapshot) -> list[str]:
@@ -25,13 +26,13 @@ def changed_flag_keys(current: Snapshot, candidate: Snapshot) -> list[str]:
     changed_segments = {
         key
         for key in set(left.get("segments", {})) | set(right.get("segments", {}))
-        if left.get("segments", {}).get(key) != right.get("segments", {}).get(key)
+        if not values_equal(left.get("segments", {}).get(key), right.get("segments", {}).get(key))
     }
     changed: set[str] = set()
     left_flags = left["flags"]
     right_flags = right["flags"]
     for key in set(left_flags) | set(right_flags):
-        if left_flags.get(key) != right_flags.get(key):
+        if not values_equal(left_flags.get(key), right_flags.get(key)):
             changed.add(key)
             continue
         for rule in right_flags[key].get("rules", []):

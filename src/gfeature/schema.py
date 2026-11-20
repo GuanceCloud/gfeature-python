@@ -12,6 +12,10 @@ def normalize_snapshot(source: dict[str, Any]) -> dict[str, Any]:
         "environment": source.get("environment", ""),
         "revision": source.get("revision", 0),
     }
+    for field in ("schemaVersion", "evaluatorVersion", "revision"):
+        value = data[field]
+        if isinstance(value, float) and value.is_integer():
+            data[field] = int(value)
     _optional(data, source, "etag")
     _optional(data, source, "generatedAt")
     segments = source.get("segments")
@@ -131,9 +135,10 @@ def _normalize_prerequisite(source: Any) -> Any:
 def _normalize_allocation(source: Any) -> Any:
     if not isinstance(source, dict):
         return copy.deepcopy(source)
+    weight = source.get("weight", 0)
     return {
         "variant": source.get("variant", ""),
-        "weight": source.get("weight", 0),
+        "weight": int(weight) if isinstance(weight, float) and weight.is_integer() else weight,
     }
 
 

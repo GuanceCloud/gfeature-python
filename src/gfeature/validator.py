@@ -28,11 +28,11 @@ OPERATORS = {
 
 def validate_snapshot(snapshot: dict[str, Any]) -> None:
     _validate_json_value(snapshot, "snapshot")
-    if snapshot.get("schemaVersion") != SNAPSHOT_SCHEMA_VERSION:
+    if isinstance(snapshot.get("schemaVersion"), bool) or snapshot.get("schemaVersion") != SNAPSHOT_SCHEMA_VERSION:
         raise ValueError(
             f"unsupported snapshot schema version {snapshot.get('schemaVersion')}"
         )
-    if snapshot.get("evaluatorVersion") != EVALUATOR_VERSION:
+    if isinstance(snapshot.get("evaluatorVersion"), bool) or snapshot.get("evaluatorVersion") != EVALUATOR_VERSION:
         raise ValueError(
             f"unsupported evaluator version {snapshot.get('evaluatorVersion')}"
         )
@@ -415,7 +415,7 @@ def _valid_string(value: str) -> bool:
 
 
 _RFC3339 = re.compile(
-    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$"
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$"
 )
 
 

@@ -33,9 +33,11 @@ class TrackingEvent:
 
 class GFeatureProvider(AbstractProvider):
     def __init__(self, config: Config):
-        if config.cache_dir is not None and config.client_token:
-            digest = hashlib.sha256((config.endpoint + "\0" + config.client_token).encode()).hexdigest()
-            config = replace(config, cache_dir=Path(config.cache_dir) / ("dataway-" + digest))
+        if config.cache_dir is not None and config.endpoint:
+            token = config.client_token or config.api_key
+            prefix = "dataway-" if config.client_token else "direct-"
+            digest = hashlib.sha256((config.endpoint + "\0" + token).encode()).hexdigest()
+            config = replace(config, cache_dir=Path(config.cache_dir) / (prefix + digest))
         super().__init__()
         self._config = config
         self._telemetry = Telemetry(config)
@@ -82,12 +84,7 @@ class GFeatureProvider(AbstractProvider):
         default_value: bool,
         evaluation_context: EvaluationContext | None = None,
     ) -> FlagResolutionDetails[bool]:
-        resolution = self._resolve(flag_key, default_value, evaluation_context)
-        if not isinstance(resolution.value, bool):
-            resolution = error_resolution(
-                default_value, "TYPE_MISMATCH", "resolved value is not boolean"
-            )
-        return self._details(resolution)
+        return self._details(self._resolve(flag_key, default_value, evaluation_context, bool))
 
     def resolve_string_details(
         self,
@@ -95,12 +92,7 @@ class GFeatureProvider(AbstractProvider):
         default_value: str,
         evaluation_context: EvaluationContext | None = None,
     ) -> FlagResolutionDetails[str]:
-        resolution = self._resolve(flag_key, default_value, evaluation_context)
-        if not isinstance(resolution.value, str):
-            resolution = error_resolution(
-                default_value, "TYPE_MISMATCH", "resolved value is not string"
-            )
-        return self._details(resolution)
+        return self._details(self._resolve(flag_key, default_value, evaluation_context, str))
 
     def resolve_integer_details(
         self,
@@ -108,18 +100,7 @@ class GFeatureProvider(AbstractProvider):
         default_value: int,
         evaluation_context: EvaluationContext | None = None,
     ) -> FlagResolutionDetails[int]:
-        resolution = self._resolve(flag_key, default_value, evaluation_context)
-        value = resolution.value
-        valid = _runtime_number(value) and (
-            isinstance(value, int) or value.is_integer()
-        )
-        if not valid:
-            resolution = error_resolution(
-                default_value, "TYPE_MISMATCH", "resolved value is not an integer"
-            )
-        else:
-            resolution.value = int(value)
-        return self._details(resolution)
+        return self._details(self._resolve(flag_key, default_value, evaluation_context, int))
 
     def resolve_float_details(
         self,
@@ -127,20 +108,7 @@ class GFeatureProvider(AbstractProvider):
         default_value: float,
         evaluation_context: EvaluationContext | None = None,
     ) -> FlagResolutionDetails[float]:
-        resolution = self._resolve(flag_key, default_value, evaluation_context)
-        value = resolution.value
-        if not _runtime_number(value):
-            resolution = error_resolution(
-                default_value, "TYPE_MISMATCH", "resolved value is not a number"
-            )
-        else:
-            try:
-                resolution.value = float(value)
-            except OverflowError:
-                resolution = error_resolution(
-                    default_value, "TYPE_MISMATCH", "resolved number is out of range"
-                )
-        return self._details(resolution)
+        return self._details(self._resolve(flag_key, default_value, evaluation_context, float))
 
     def resolve_object_details(
         self,
@@ -148,12 +116,7 @@ class GFeatureProvider(AbstractProvider):
         default_value: Any,
         evaluation_context: EvaluationContext | None = None,
     ) -> FlagResolutionDetails[Any]:
-        resolution = self._resolve(flag_key, default_value, evaluation_context)
-        if not isinstance(resolution.value, (dict, list)):
-            resolution = error_resolution(
-                default_value, "TYPE_MISMATCH", "resolved value is not an object"
-            )
-        return self._details(resolution)
+        return self._details(self._resolve(flag_key, default_value, evaluation_context, dict))
 
     def track(
         self,
@@ -227,15 +190,16 @@ class GFeatureProvider(AbstractProvider):
         flag_key: str,
         default_value: Any,
         evaluation_context_value: EvaluationContext | None,
+        expected_type: type,
     ) -> Resolution:
-        context: dict[str, Any]
-        try:
-            context = context_map(evaluation_context_value)
-        except (TypeError, ValueError) as error:
-            return error_resolution(default_value, "INVALID_CONTEXT", str(error))
         resolution = error_resolution(default_value, "GENERAL", "evaluation failed")
         with self._telemetry.evaluation(flag_key) as finish:
             try:
+                try:
+                    context = context_map(evaluation_context_value)
+                except (TypeError, ValueError) as error:
+                    resolution = error_resolution(default_value, "INVALID_CONTEXT", str(error))
+                    return resolution
                 if not self._runtime.ready_for_evaluation():
                     resolution = error_resolution(
                         default_value,
@@ -248,6 +212,8 @@ class GFeatureProvider(AbstractProvider):
                     resolution = self._runtime.evaluate(
                         flag_key, default_value, context
                     )
+                if not resolution.error_code:
+                    resolution = _checked_resolution(resolution, default_value, expected_type)
                 return resolution
             finally:
                 if finish:
@@ -292,6 +258,28 @@ class GFeatureProvider(AbstractProvider):
                 message=message, error_code=ErrorCode.PROVIDER_NOT_READY
             )
         )
+
+
+def _checked_resolution(resolution: Resolution, default_value: Any, expected: type) -> Resolution:
+    value = resolution.value
+    if expected is int:
+        if not _runtime_number(value) or (isinstance(value, float) and not value.is_integer()):
+            return error_resolution(default_value, "TYPE_MISMATCH", "resolved value is not an integer")
+        resolution.value = int(value)
+    elif expected is float:
+        if not _runtime_number(value):
+            return error_resolution(default_value, "TYPE_MISMATCH", "resolved value is not a number")
+        try:
+            resolution.value = float(value)
+        except OverflowError:
+            return error_resolution(default_value, "TYPE_MISMATCH", "resolved number is out of range")
+    elif expected is dict:
+        if not isinstance(value, (dict, list)):
+            return error_resolution(default_value, "TYPE_MISMATCH", "resolved value is not an object")
+    elif not isinstance(value, expected):
+        name = "boolean" if expected is bool else "string"
+        return error_resolution(default_value, "TYPE_MISMATCH", f"resolved value is not {name}")
+    return resolution
 
 
 def _runtime_number(value: Any) -> bool:

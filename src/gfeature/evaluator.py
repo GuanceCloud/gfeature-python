@@ -220,13 +220,13 @@ def _condition_matches(condition: dict[str, Any], context: dict[str, Any]) -> bo
     left = context[condition["attribute"]]
     right = condition.get("value")
     if operator == "equals":
-        return _values_equal(left, right)
+        return values_equal(left, right)
     if operator == "not_equals":
-        return not _values_equal(left, right)
+        return not values_equal(left, right)
     if operator == "in":
-        return any(_values_equal(left, value) for value in condition.get("values", []))
+        return any(values_equal(left, value) for value in condition.get("values", []))
     if operator == "not_in":
-        return all(not _values_equal(left, value) for value in condition.get("values", []))
+        return all(not values_equal(left, value) for value in condition.get("values", []))
     if operator == "starts_with":
         return isinstance(left, str) and isinstance(right, str) and left.startswith(right)
     if operator == "ends_with":
@@ -246,18 +246,18 @@ def _condition_matches(condition: dict[str, Any], context: dict[str, Any]) -> bo
     return False
 
 
-def _values_equal(left: Any, right: Any) -> bool:
+def values_equal(left: Any, right: Any) -> bool:
     if _numbers(left, right):
         return float(left) == float(right)
     if type(left) is not type(right):
         return False
     if isinstance(left, dict):
         return left.keys() == right.keys() and all(
-            _values_equal(value, right[key]) for key, value in left.items()
+            values_equal(value, right[key]) for key, value in left.items()
         )
     if isinstance(left, list):
         return len(left) == len(right) and all(
-            _values_equal(a, b) for a, b in zip(left, right)
+            values_equal(a, b) for a, b in zip(left, right)
         )
     return bool(left == right)
 

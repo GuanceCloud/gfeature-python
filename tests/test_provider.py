@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -22,6 +23,17 @@ from gfeature import (
     ProviderState,
     TelemetryConfig,
 )
+
+from gfeature.ofrep import evaluation_context
+
+
+def test_native_dates_match_utc_targeting_strings() -> None:
+    literal = "2026-01-01T08:00:00.120+08:00"
+    context = EvaluationContext(attributes={"times": [
+        datetime.fromisoformat("2026-01-01T00:00:00+00:00"), datetime.fromisoformat(literal), literal,
+    ]})
+    assert evaluation_context(context)["times"] == ["2026-01-01T00:00:00Z", "2026-01-01T00:00:00.12Z", literal]
+
 
 ROOT = Path(__file__).parents[1]
 
@@ -313,6 +325,8 @@ def test_code_default_uses_caller_default() -> None:
 
         def do_POST(self) -> None:  # noqa: N802
             payload = b'{"key":"remote","reason":"DEFAULT"}'
+            if self.path.endswith("/missing-value"):
+                payload = b'{"key":"missing-value","variant":"B","reason":"SPLIT"}'
             self.send_response(200)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -339,6 +353,8 @@ def test_code_default_uses_caller_default() -> None:
         integer = provider.resolve_integer_details("remote", 1 << 60)
         assert integer.value == 1 << 60
         assert integer.error_code is None
+        missing = provider.resolve_string_details("missing-value", "fallback")
+        assert (missing.value, missing.variant, missing.error_code) == ("fallback", None, ErrorCode.PARSE_ERROR)
         provider.shutdown()
     finally:
         server.shutdown()
@@ -419,11 +435,13 @@ def test_injected_otel_provider_remains_application_owned() -> None:
     exporter = InMemorySpanExporter()
     tracer_provider = TracerProvider()
     tracer_provider.add_span_processor(SimpleSpanProcessor(exporter))
+    snapshot = _snapshot()
+    snapshot["flags"]["disabled"]["variants"]["zero"] = 0.5
     provider = GFeatureProvider(
         Config(
             project="conformance",
             environment="test",
-            initial_snapshot=_snapshot(),
+            initial_snapshot=snapshot,
             telemetry=TelemetryConfig(tracer_provider=tracer_provider),
         )
     )
@@ -433,12 +451,16 @@ def test_injected_otel_provider_remains_application_owned() -> None:
         assert client.get_boolean_value(
             "rollout", False, EvaluationContext(targeting_key="user-3")
         ) is True
+        assert client.get_integer_value("disabled", 42) == 42
     finally:
         api.shutdown()
 
     spans = exporter.get_finished_spans()
     evaluation = next(span for span in spans if span.name == "gfeature.evaluate")
     assert evaluation.attributes["gfeature.flag_key"] == "rollout"
+    mismatch, = (span for span in spans if span.name == "gfeature.evaluate" and span.attributes["gfeature.flag_key"] == "disabled")
+    assert mismatch.attributes["gfeature.outcome"] == "error"
+    assert mismatch.attributes["gfeature.error_code"] == "TYPE_MISMATCH"
     with tracer_provider.get_tracer("application").start_as_current_span(
         "after-provider-shutdown"
     ):
