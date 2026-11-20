@@ -222,6 +222,7 @@ def test_sse_refresh_cache_and_revision_immutability(tmp_path: Path) -> None:
                 if not state["sent"]:
                     state["sent"] = True
                     state["snapshot"] = _snapshot(2, "snapshot-2", 2)
+                    del state["snapshot"]["flags"]["rollout"]
                     self.wfile.write(
                         b'id: 2\nevent: snapshot\ndata: {"revision":2,"etag":"snapshot-2"}\n\n'
                     )
@@ -267,6 +268,10 @@ def test_sse_refresh_cache_and_revision_immutability(tmp_path: Path) -> None:
         assert cached.diagnostics().state is ProviderState.STALE
         assert cached.diagnostics().snapshot_source is SnapshotSource.CACHE
         assert cached.resolve_integer_details("disabled", 99).reason == "STALE"
+        removed = cached.resolve_boolean_details("rollout", False, EvaluationContext(targeting_key="user-3"))
+        assert (removed.value, removed.variant, removed.reason, removed.error_code) == (
+            False, None, "ERROR", ErrorCode.FLAG_NOT_FOUND
+        )
     finally:
         cached.shutdown()
     for other_config in (replace(config, endpoint=config.endpoint + "/other"), replace(config, api_key="other")):

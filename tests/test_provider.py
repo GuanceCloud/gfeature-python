@@ -133,6 +133,7 @@ def test_non_interoperable_context_values_return_invalid_context() -> None:
 
 def test_remote_ofrep_health_and_dynamic_token() -> None:
     tokens: list[str] = []
+    subjects: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
@@ -144,17 +145,18 @@ def test_remote_ofrep_health_and_dynamic_token() -> None:
         def do_POST(self) -> None:  # noqa: N802
             tokens.append(self.headers.get("X-Token", ""))
             length = int(self.headers.get("Content-Length", "0"))
-            json.loads(self.rfile.read(length))
-            payload = json.dumps(
-                {
-                    "key": "remote",
-                    "value": True,
-                    "variant": "on",
-                    "reason": "TARGETING_MATCH",
-                    "metadata": {"revision": 7},
-                }
-            ).encode()
-            self.send_response(200)
+            subject = json.loads(self.rfile.read(length))["context"]["targetingKey"]
+            subjects.append(subject)
+            if len(subjects) == 2:
+                self.send_response(503)
+                payload = b'{"errorCode":"GENERAL"}'
+            else:
+                enabled = subject == "user-1"
+                self.send_response(200)
+                payload = json.dumps({
+                    "key": "remote", "value": enabled, "variant": "on" if enabled else "off",
+                    "reason": "SPLIT", "metadata": {"revision": 7},
+                }).encode()
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -189,7 +191,13 @@ def test_remote_ofrep_health_and_dynamic_token() -> None:
         )
         assert details.value is True
         assert details.variant == "on"
-        assert tokens == ["token-1", "token-2"]
+        other = EvaluationContext(targeting_key="user-2")
+        failed = provider.resolve_boolean_details("remote", False, other)
+        assert (failed.value, failed.variant, failed.error_code) == (False, None, ErrorCode.GENERAL)
+        recovered = provider.resolve_boolean_details("remote", True, other)
+        assert (recovered.value, recovered.variant, recovered.error_code) == (False, "off", None)
+        assert subjects == ["user-1", "user-2", "user-2"]
+        assert tokens == ["token-1", "token-2", "token-3", "token-4"]
         provider.shutdown()
     finally:
         server.shutdown()
