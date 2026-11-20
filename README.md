@@ -21,13 +21,13 @@ spans through a separate stream.
 
 ### Install GFeature and OpenTelemetry
 
-From the repository root, create a virtual environment and install the GFeature
-Provider, OpenTelemetry SDK, and OTLP/HTTP Protobuf exporters:
+Create a virtual environment for the application. With Git read access to the
+Python SDK repository, install the provider and OTLP/HTTP exporters into it.
 
 ```sh
 python3 -m venv /tmp/gfeature-python-venv
 . /tmp/gfeature-python-venv/bin/activate
-python -m pip install . opentelemetry-distro opentelemetry-exporter-otlp-proto-http
+python -m pip install git+ssh://git@github.com/GuanceCloud/gfeature-python.git opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 ```
 
 ### Prepare the DataKit receiver
@@ -131,12 +131,12 @@ include the full metrics path.
 
 Beacon initializes the OpenTelemetry SDK from the `OTEL_*` variables before
 your application starts. Use it with an entry point that leaves exporter setup
-to Beacon. From the repository root, create a dedicated virtual environment:
+to Beacon. Create a dedicated virtual environment for this example.
 
 ```sh
 python3 -m venv /tmp/gfeature-python-beacon-venv
 . /tmp/gfeature-python-beacon-venv/bin/activate
-python -m pip install . beacon-otel
+python -m pip install git+ssh://git@github.com/GuanceCloud/gfeature-python.git beacon-otel
 ```
 
 Save this as `/tmp/gfeature-python-agent.py`:
@@ -224,7 +224,9 @@ See [DataKit tag and metric conversion](https://docs.guance.com/integrations/ope
 
 For a published environment, set the same four variables using the
 [Guance DataWay settings](docs/sdk-setup.md#connect-through-guance-dataway).
-To build a wheel and source distribution, run `python -m build python/`.
+To build a wheel and source distribution from a checkout, run
+`python -m pip install build` and `python -m build` in the directory containing
+the SDK's `pyproject.toml`. Both packages are written to `dist/`.
 
 `Mode.LOCAL_SNAPSHOT` evaluates verified snapshots in-process with SSE, polling,
 ETag, cache/stale fallback, and manual refresh. `Mode.REMOTE_OFREP` evaluates at
