@@ -28,7 +28,8 @@ OPERATORS = {
 
 def validate_snapshot(snapshot: dict[str, Any]) -> None:
     _validate_json_value(snapshot, "snapshot")
-    if isinstance(snapshot.get("schemaVersion"), bool) or snapshot.get("schemaVersion") != SNAPSHOT_SCHEMA_VERSION:
+    schema_version = snapshot.get("schemaVersion")
+    if isinstance(schema_version, bool) or schema_version != SNAPSHOT_SCHEMA_VERSION:
         raise ValueError(
             f"unsupported snapshot schema version {snapshot.get('schemaVersion')}"
         )
@@ -121,6 +122,10 @@ def _validate_flag(key: str, flag: Any, snapshot: dict[str, Any]) -> None:
         raise ValueError(f"flag {key!r} off variant must be a string")
     if off_variant not in variants:
         raise ValueError(f"flag {key!r} references missing off variant {off_variant!r}")
+    if "forcedVariantKey" in flag:
+        forced = flag["forcedVariantKey"]
+        if not isinstance(forced, str) or not forced or forced not in variants:
+            raise ValueError("forcedVariantKey must reference an existing variant")
     for variant, value in variants.items():
         if not isinstance(variant, str):
             raise ValueError(f"flag {key!r} has a non-string variant")
@@ -226,6 +231,24 @@ def _validate_rule(
         raise ValueError("rule conditions must be an array")
     for condition in conditions:
         _validate_condition(condition)
+    if "matchTrafficBps" in rule:
+        exposure = rule["matchTrafficBps"]
+        if (
+            not isinstance(exposure, (int, float))
+            or isinstance(exposure, bool)
+            or not (0 <= exposure <= 10000)
+            or int(exposure) != exposure
+        ):
+            raise ValueError("matchTrafficBps must be an integer between 0 and 10000")
+    if "conditionGroups" in rule:
+        groups = rule["conditionGroups"]
+        if "conditions" in rule or not isinstance(groups, list):
+            raise ValueError("conditionGroups must be an array and cannot be combined with conditions")
+        for group in groups:
+            if not isinstance(group, list) or not group:
+                raise ValueError("condition group must be a non-empty array")
+            for condition in group:
+                _validate_condition(condition)
 
 
 def _validate_condition(condition: Any) -> None:

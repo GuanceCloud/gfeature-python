@@ -69,6 +69,13 @@ def _evaluate_flag(
             _variant_resolution(snapshot, flag, flag["offVariant"], "DISABLED"),
         )
 
+    forced = flag.get("forcedVariantKey")
+    if forced:
+        resolution = _variant_resolution(snapshot, flag, forced, "STATIC")
+        if not resolution.error_code:
+            resolution.metadata["gfeature.override"] = True
+        return _remember(memo, flag_key, resolution)
+
     visiting.add(flag_key)
     try:
         for prerequisite in flag.get("prerequisites", []):
@@ -96,7 +103,8 @@ def _evaluate_flag(
             )
             if result.error_code or result.variant != prerequisite["variant"]:
                 resolution = _variant_resolution(
-                    snapshot, flag, flag["offVariant"], "PREREQUISITE_FAILED"
+                    snapshot, flag, flag["offVariant"],
+                    "PREREQUISITE_FAILED",
                 )
                 resolution.metadata["gfeature.prerequisite_flag"] = prerequisite[
                     "flagKey"
@@ -108,6 +116,8 @@ def _evaluate_flag(
     finally:
         visiting.remove(flag_key)
 
+    subject = context.get("targetingKey")
+    targeting_key = subject if isinstance(subject, str) else ""
     for rule in flag.get("rules", []):
         if not _time_window_active(rule.get("timeWindow"), now):
             continue
@@ -119,7 +129,9 @@ def _evaluate_flag(
                 )
             if not segment_memo[segment_key]:
                 continue
-        if not _conditions_match(rule.get("conditions", []), context):
+        if not _rule_matches(rule, context):
+            continue
+        if not _in_rollout(flag_key, targeting_key, rule.get("matchTrafficBps", 10000)):
             continue
         if rule.get("serve") is not None:
             return _remember(
@@ -134,8 +146,7 @@ def _evaluate_flag(
                 ),
             )
         percentage = rule.get("percentage", [])
-        targeting_key = context.get("targetingKey")
-        if percentage and isinstance(targeting_key, str) and targeting_key:
+        if percentage and targeting_key:
             variant = _split_variant(flag_key, targeting_key, percentage)
             return _remember(
                 memo,
@@ -146,6 +157,20 @@ def _evaluate_flag(
         memo,
         flag_key,
         _variant_resolution(snapshot, flag, flag["offVariant"], "DEFAULT"),
+    )
+
+
+def _rule_matches(rule: dict[str, Any], context: dict[str, Any]) -> bool:
+    groups = rule.get("conditionGroups")
+    if groups:
+        return any(_conditions_match(group, context) for group in groups)
+    return _conditions_match(rule.get("conditions", []), context)
+
+
+def _in_rollout(flag_key: str, targeting_key: str, exposure: int) -> bool:
+    return exposure == 10000 or (
+        exposure > 0 and bool(targeting_key)
+        and _bucket(f"{flag_key}:exposure:{targeting_key}") < exposure
     )
 
 
@@ -271,11 +296,15 @@ def _numbers(left: Any, right: Any) -> bool:
     )
 
 
+def _bucket(value: str) -> int:
+    digest = hashlib.sha256(value.encode()).digest()
+    return int.from_bytes(digest[:8], "big") % 10000
+
+
 def _split_variant(
     flag_key: str, targeting_key: str, allocations: list[dict[str, Any]]
 ) -> str:
-    digest = hashlib.sha256(f"{flag_key}:{targeting_key}".encode()).digest()
-    bucket = int.from_bytes(digest[:8], "big") % 10000
+    bucket = _bucket(f"{flag_key}:{targeting_key}")
     total = 0
     for allocation in allocations:
         total += allocation["weight"]

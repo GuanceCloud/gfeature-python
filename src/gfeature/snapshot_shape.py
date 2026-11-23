@@ -5,9 +5,9 @@ from typing import Any
 
 SNAPSHOT = frozenset({"schemaVersion", "evaluatorVersion", "project", "environment", "revision", "etag", "generatedAt", "segments", "flags", "integrity"})
 SEGMENT = frozenset({"key", "included", "excluded", "conditions"})
-FLAG = frozenset({"key", "type", "enabled", "offVariant", "variants", "prerequisites", "rules", "metadata"})
+FLAG = frozenset({"key", "type", "enabled", "offVariant", "forcedVariantKey", "variants", "prerequisites", "rules", "metadata"})
 PREREQUISITE = frozenset({"flagKey", "variant"})
-RULE = frozenset({"id", "segment", "timeWindow", "conditions", "serve", "percentage"})
+RULE = frozenset({"id", "segment", "timeWindow", "conditions", "conditionGroups", "matchTrafficBps", "serve", "percentage"})
 WINDOW = frozenset({"start", "end"})
 CONDITION = frozenset({"attribute", "operator", "value", "values"})
 SERVE = frozenset({"variant"})
@@ -38,6 +38,9 @@ def _rule(value: Any) -> None:
     def visit(item: dict[str, Any]) -> None:
         _shape(item.get("timeWindow"), WINDOW, "time window")
         _conditions(item.get("conditions"))
+        if "conditions" in item and "conditionGroups" in item:
+            raise ValueError("conditions and conditionGroups cannot be combined")
+        _list(item.get("conditionGroups"), lambda group: _list(group, _group_condition))
         _shape(item.get("serve"), SERVE, "serve")
         _list(item.get("percentage"), lambda entry: _shape(entry, ALLOCATION, "allocation"))
 
@@ -46,6 +49,15 @@ def _rule(value: Any) -> None:
 
 def _conditions(value: Any) -> None:
     _list(value, lambda entry: _shape(entry, CONDITION, "condition"))
+
+
+def _group_condition(value: Any) -> None:
+    def visit(item: dict[str, Any]) -> None:
+        values = item.get("values")
+        if "values" in item and (not isinstance(values, list) or not values):
+            raise ValueError("group condition values must be a non-empty array")
+
+    _shape(value, CONDITION, "condition", visit)
 
 
 def _entries(value: Any, visit: Callable[[Any], None]) -> None:

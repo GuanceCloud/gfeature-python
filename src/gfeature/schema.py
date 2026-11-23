@@ -61,6 +61,8 @@ def _normalize_flag(source: dict[str, Any]) -> dict[str, Any]:
         "offVariant": source.get("offVariant", ""),
         "variants": copy.deepcopy(source.get("variants")),
     }
+    if "forcedVariantKey" in source:
+        data["forcedVariantKey"] = copy.deepcopy(source["forcedVariantKey"])
     prerequisites = source.get("prerequisites")
     if isinstance(prerequisites, list) and prerequisites:
         data["prerequisites"] = [_normalize_prerequisite(value) for value in prerequisites]
@@ -97,6 +99,18 @@ def _normalize_rule(source: dict[str, Any]) -> dict[str, Any]:
         data["conditions"] = [_normalize_condition(value) for value in conditions]
     elif conditions is not None and not isinstance(conditions, list):
         data["conditions"] = copy.deepcopy(conditions)
+    if "matchTrafficBps" in source:
+        data["matchTrafficBps"] = copy.deepcopy(source["matchTrafficBps"])
+    if "conditionGroups" in source:
+        groups = source["conditionGroups"]
+        data["conditionGroups"] = (
+            [
+                [_normalize_condition(condition) for condition in group]
+                if isinstance(group, list) else copy.deepcopy(group)
+                for group in groups
+            ]
+            if isinstance(groups, list) else copy.deepcopy(groups)
+        )
     serve = source.get("serve")
     if isinstance(serve, dict):
         data["serve"] = {"variant": serve.get("variant", "")}
