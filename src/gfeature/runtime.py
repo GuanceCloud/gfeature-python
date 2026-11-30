@@ -8,9 +8,10 @@ from datetime import datetime, timezone
 from typing import Any, BinaryIO
 from urllib.parse import quote
 
-from .cache import load_cache, save_cache
+from .cache import CacheState, cache_state, load_cache, persist_invalidation, save_cache
 from .config import Config, Mode
 from .diagnostics import Diagnostics, ProviderState, SnapshotSource
+from .jsonutil import loads
 from .revision import changed_flag_keys, same_revision
 from .resolution import Resolution, error_resolution
 from .revision_guard import checkpoint_for_snapshot
@@ -43,6 +44,10 @@ class SnapshotRuntime:
         self._workers: DeliveryWorkers | None = None
         self._stream: BinaryIO | None = None
         self._snapshot: Snapshot | None = None
+        self._cache_state = CacheState()
+        self._empty_floor = 0
+        self._authority_sequence = 0
+        self._empty = False
         self._loaded_at: datetime | None = None
         self._last_refresh: datetime | None = None
         self._source = SnapshotSource.NONE
@@ -89,6 +94,7 @@ class SnapshotRuntime:
                 self._initialized = True
                 self._last_refresh = _now()
                 return False
+            self._sync_cache_state()
             initial = self.current_snapshot()
             if initial is not None:
                 self._guard_snapshot(initial)
@@ -101,7 +107,7 @@ class SnapshotRuntime:
                         raise RuntimeError(
                             f"initial snapshot refresh failed: {error}"
                         ) from error
-            if self.current_snapshot() is None:
+            if self.current_snapshot() is None and not self._empty:
                 raise RuntimeError("no valid snapshot is available")
             with self._state_lock:
                 if self._last_refresh is None:
@@ -152,10 +158,13 @@ class SnapshotRuntime:
                 with self._refresh_lock:
                     if self._closed:
                         raise RuntimeError("provider is shut down")
-                    self._fetch_snapshot(emit_events)
+                    try:
+                        self._fetch_snapshot(emit_events)
+                    except Exception as caught:
+                        self._mark_refresh_failure(caught, emit_events)
+                        raise
             except Exception as caught:
                 error = caught
-                self._mark_refresh_failure(caught, emit_events)
                 raise
             finally:
                 if finish:
@@ -168,11 +177,20 @@ class SnapshotRuntime:
             return error_resolution(
                 default_value, "PROVIDER_NOT_READY", "provider is not initialized"
             )
+        try:
+            self._sync_cache_state()
+        except (OSError, ValueError):
+            return error_resolution(
+                default_value, "PROVIDER_NOT_READY", "snapshot cache state is unavailable"
+            )
         with self._state_lock:
             snapshot = self._snapshot
             loaded_at = self._loaded_at
             last_refresh = self._last_refresh
             stale = self._stale
+            empty = self._empty
+        if empty:
+            return error_resolution(default_value, "FLAG_NOT_FOUND", "published snapshot view is empty")
         if snapshot is None:
             return error_resolution(
                 default_value, "PROVIDER_NOT_READY", "provider has no usable snapshot"
@@ -197,6 +215,18 @@ class SnapshotRuntime:
         with self._state_lock:
             return self._snapshot
 
+    def cache_state_for_stream(self) -> tuple[CacheState, int]:
+        with self._state_lock:
+            return self._cache_state, self._authority_sequence
+
+    def reject_stream_authorization(self, state: tuple[CacheState, int], status: int) -> None:
+        with self._refresh_lock:
+            if not self._closed:
+                self._sync_cache_state()
+                if state == self.cache_state_for_stream():
+                    self._invalidate_snapshot()
+                    self._mark_refresh_failure(RuntimeError(f"SSE endpoint returned HTTP {status}"), True)
+
     def diagnostics(self) -> Diagnostics:
         with self._state_lock:
             state = ProviderState.NOT_READY
@@ -204,14 +234,20 @@ class SnapshotRuntime:
                 state = ProviderState.STOPPING
             elif self._initialized and self._stale:
                 state = ProviderState.STALE
-            elif self._initialized:
+            elif self._initialized and (
+                self.config.mode is Mode.REMOTE_OFREP or self._snapshot is not None or self._empty
+            ):
                 state = ProviderState.READY
             return Diagnostics(
                 state=state,
                 mode=self.config.mode,
                 project=self.config.project,
                 environment=self.config.environment,
-                revision=self._snapshot.revision if self._snapshot else 0,
+                revision=(
+                    self._snapshot.revision
+                    if self._snapshot
+                    else self._cache_state.empty_revision if self._empty else 0
+                ),
                 etag=self._snapshot.etag if self._snapshot else "",
                 snapshot_source=self._source,
                 loaded_at=self._loaded_at,
@@ -226,31 +262,27 @@ class SnapshotRuntime:
     def update_trusted_signing_keys(self, keys: Mapping[str, Any]) -> None:
         if self._closed:
             raise RuntimeError("provider is shut down")
-        next_keys = dict(keys)
-        for key_id, value in next_keys.items():
-            if not key_id or not (
-                hasattr(value, "verify")
-                or isinstance(value, bytes) and len(value) == 32
-            ):
-                raise ValueError(f"trusted signing key {key_id!r} is invalid")
-        with self._refresh_lock:
-            if self._closed:
-                raise RuntimeError("provider is shut down")
-            snapshot = self.current_snapshot()
-            if snapshot is not None:
-                snapshot.verify(next_keys, self.config.require_signed_snapshots)
-            with self._state_lock:
-                self._trusted_keys = next_keys
+        raise ValueError("snapshot signing is disabled")
 
     def set_stream(self, stream: BinaryIO | None) -> None:
         with self._state_lock:
             self._stream = stream
 
     def close_stream(self) -> None:
+        import socket as socket_module
+
         with self._state_lock:
             stream = self._stream
             self._stream = None
         if stream is not None:
+            try:
+                fp = getattr(stream, "fp", None)
+                raw = getattr(fp, "raw", None)
+                sock = getattr(raw, "_sock", None)
+                if sock is not None:
+                    sock.shutdown(socket_module.SHUT_RDWR)
+            except OSError:
+                pass
             try:
                 stream.close()
             except OSError:
@@ -284,17 +316,24 @@ class SnapshotRuntime:
     def _load_cache(self) -> None:
         with self._refresh_lock:
             try:
-                cached = load_cache(self.config, self._trusted_keys)
+                request_state = self._cache_state
+                cached = load_cache(self.config, self._trusted_keys, request_state)
+                self._sync_cache_state()
+                if request_state != self._cache_state:
+                    return
             except Exception as error:
                 self.logger.warning("gfeature cache load failed: %s", error)
                 return
-            if cached is None:
+            if cached is None or cached[0].revision <= self._empty_floor:
                 return
             snapshot, modified_at = cached
             with self._state_lock:
                 if self._snapshot is not None and self._snapshot.revision >= snapshot.revision:
                     return
             self._guard_snapshot(snapshot)
+            self._sync_cache_state()
+            if request_state != self._cache_state:
+                return
             with self._state_lock:
                 if self._snapshot is not None and self._snapshot.revision >= snapshot.revision:
                     return
@@ -303,6 +342,8 @@ class SnapshotRuntime:
                 self._source = SnapshotSource.CACHE
 
     def _fetch_snapshot(self, emit_events: bool) -> None:
+        self._sync_cache_state()
+        request_state = self._cache_state
         current = self.current_snapshot()
         headers: dict[str, str] = {}
         if current is not None and current.etag:
@@ -313,19 +354,37 @@ class SnapshotRuntime:
             f"{self.config.endpoint}/api/v1/runtime/projects/{self.quoted_project}"
             f"/environments/{self.quoted_environment}/snapshot",
             extra_headers=headers,
+            snapshot=True,
         )
         if self._closed:
             raise RuntimeError("provider is shut down")
+        self._sync_cache_state()
+        if request_state != self._cache_state:
+            raise RuntimeError("snapshot request superseded by cache invalidation")
+        response_etag = response.headers.get("ETag")
         if response.status == 304:
-            if current is None:
-                raise RuntimeError("snapshot endpoint returned 304 without a current snapshot")
+            if current is None or not current.etag or (response_etag and response_etag != current.etag):
+                raise RuntimeError("snapshot endpoint returned 304 without a matching conditional request")
             self._mark_refresh_success(current.revision, SnapshotSource.ENDPOINT, emit_events)
             return
         if response.status != 200:
+            if response.status == 404:
+                revision = _empty_view_revision(response.body)
+                if revision:
+                    self._apply_empty_view(revision, current, emit_events)
+                    return
+            if response.status < 500 and response.status not in (408, 429):
+                self._invalidate_snapshot()
             raise RuntimeError(f"snapshot endpoint returned HTTP {response.status}")
         snapshot = Snapshot.from_json(response.body)
-        snapshot.verify(self._trusted_keys, self.config.require_signed_snapshots)
+        snapshot._verify_delivered_integrity(self._trusted_keys, self.config.require_signed_snapshots)
         self._verify_scope(snapshot)
+        if response_etag and response_etag != snapshot.etag:
+            raise RuntimeError("snapshot response ETag does not match the signed document")
+        if snapshot.revision <= self._empty_floor:
+            raise RuntimeError(
+                f"snapshot revision {snapshot.revision} is at or below empty-view revision {self._empty_floor}"
+            )
         if current is not None and snapshot.revision < current.revision:
             raise RuntimeError(
                 f"snapshot revision regressed from {current.revision} to {snapshot.revision}"
@@ -339,25 +398,33 @@ class SnapshotRuntime:
                 f"snapshot revision {snapshot.revision} changed immutable content"
             )
         self._guard_snapshot(snapshot)
+        self._sync_cache_state()
+        if request_state != self._cache_state:
+            raise RuntimeError("snapshot request superseded by cache invalidation")
         with self._state_lock:
             previous = self._snapshot
-            was_stale = self._stale
+            recovering = self._stale or self._empty or (self._initialized and previous is None)
+            was_empty = self._empty
             self._snapshot = snapshot
+            self._empty = False
             self._loaded_at = _now()
             self._last_refresh = _now()
             self._stale = False
             self._source = SnapshotSource.ENDPOINT
+            self._authority_sequence += 1
             self._clear_error_locked("refresh")
-        if emit_events and was_stale:
+        if emit_events and recovering:
             self._events.ready(snapshot.revision)
-        if (
+        if emit_events and was_empty:
+            self._events.changed(sorted(snapshot.data["flags"]), snapshot.revision)
+        elif (
             emit_events
             and previous is not None
             and previous.revision != snapshot.revision
         ):
             self._events.changed(changed_flag_keys(previous, snapshot), snapshot.revision)
         try:
-            save_cache(self.config, snapshot, self._trusted_keys)
+            save_cache(self.config, snapshot, self._trusted_keys, request_state)
         except Exception as error:
             self.logger.warning("gfeature cache write failed: %s", error)
 
@@ -369,9 +436,65 @@ class SnapshotRuntime:
             self._last_refresh = _now()
             self._stale = False
             self._source = source
+            self._authority_sequence += 1
             self._clear_error_locked("refresh")
         if emit_events and was_stale:
             self._events.ready(revision)
+
+    def _sync_cache_state(self) -> None:
+        if self.config.cache_dir is None:
+            return
+        with self._state_lock:
+            try:
+                next_state = cache_state(self.config)
+                previous = self._cache_state
+                if next_state == previous:
+                    return
+                if next_state.empty_revision < previous.empty_revision or (previous.epoch and not next_state.epoch):
+                    raise ValueError("snapshot cache invalidation disappeared")
+                if (
+                    next_state.epoch != previous.epoch
+                    or self._empty
+                    or self._snapshot is not None and self._snapshot.revision <= next_state.empty_revision
+                ):
+                    self._clear_snapshot()
+                self._cache_state = next_state
+                self._empty_floor = max(self._empty_floor, next_state.empty_revision)
+            except (OSError, ValueError):
+                self._clear_snapshot()
+                raise
+
+    def _clear_snapshot(self) -> None:
+        self._snapshot = None
+        self._empty = False
+        self._stale = False
+        self._source = SnapshotSource.NONE
+        self._loaded_at = None
+        self._last_refresh = None
+
+    def _invalidate_snapshot(self, revision: int = 0) -> None:
+        with self._state_lock:
+            self._clear_snapshot()
+            self._empty_floor = max(self._empty_floor, revision)
+        state = persist_invalidation(self.config, self._cache_state, revision)
+        with self._state_lock:
+            self._cache_state = state
+
+    def _apply_empty_view(
+        self, revision: int, current: Snapshot | None, emit_events: bool,
+    ) -> None:
+        if revision < self._empty_floor or (current is not None and revision <= current.revision):
+            raise RuntimeError("VIEW_EMPTY revision is older than or conflicts with an applied revision")
+        with self._state_lock:
+            recovering = self._stale or (self._initialized and not self._empty and current is None)
+        self._invalidate_snapshot(revision)
+        with self._state_lock:
+            self._empty = True
+        self._mark_refresh_success(revision, SnapshotSource.ENDPOINT, False)
+        if emit_events and recovering:
+            self._events.ready(revision)
+        if emit_events and current is not None:
+            self._events.changed(sorted(current.data["flags"]), revision)
 
     def _mark_refresh_failure(self, error: Exception, emit_events: bool) -> None:
         with self._state_lock:
@@ -416,6 +539,22 @@ class SnapshotRuntime:
             raise RuntimeError(
                 f"snapshot revision guard rejected checkpoint: {error}"
             ) from error
+
+
+def _empty_view_revision(body: bytes) -> int:
+    if len(body) > 4096:
+        return 0
+    try:
+        parsed = loads(body)
+    except ValueError:
+        return 0
+    if isinstance(parsed, dict) and parsed.get("errorCode") == "VIEW_EMPTY":
+        metadata = parsed.get("metadata")
+        revision = metadata.get("revision") if isinstance(metadata, dict) else None
+        if type(revision) is int and 0 < revision < 2**53:
+            return revision
+    return 0
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from io import StringIO
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
+from urllib.error import HTTPError
 
 from .jsonutil import loads
 
@@ -19,16 +20,22 @@ def consume_sse(
             should_stop() if should_stop is not None else False
         )
 
+    state = runtime.cache_state_for_stream()
     snapshot = runtime.current_snapshot()
     headers = {"Accept": "text/event-stream"}
     if snapshot is not None:
         headers["Last-Event-ID"] = str(snapshot.revision)
-    response = runtime.transport.open_stream(
-        runtime.config.runtime_url("/events") if runtime.config.client_token else
-        f"{runtime.config.endpoint}/api/v1/runtime/projects/"
-        f"{runtime.quoted_project}/environments/{runtime.quoted_environment}/events",
-        headers,
-    )
+    try:
+        response = runtime.transport.open_stream(
+            runtime.config.runtime_url("/events") if runtime.config.client_token else
+            f"{runtime.config.endpoint}/api/v1/runtime/projects/"
+            f"{runtime.quoted_project}/environments/{runtime.quoted_environment}/events",
+            headers,
+        )
+    except HTTPError as error:
+        if error.code in (401, 403) and not stopped():
+            runtime.reject_stream_authorization(state, error.code)
+        raise
     if stopped():
         response.close()
         return datetime.now(timezone.utc)

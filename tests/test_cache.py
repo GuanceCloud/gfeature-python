@@ -27,7 +27,7 @@ def test_verified_candidate_repairs_rejected_cache(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         load_cache(config, {})
-    wrong_scope = Snapshot({**_snapshot(4, 4).data, "project": "other"})
+    wrong_scope = Snapshot(seal_snapshot({**_snapshot(4, 4).data, "project": "other"}))
     with pytest.raises(ValueError, match="scope mismatch"):
         save_cache(config, wrong_scope, {})
     assert cache.read_bytes() == rejected
@@ -37,26 +37,15 @@ def test_verified_candidate_repairs_rejected_cache(tmp_path: Path) -> None:
     assert loaded is not None and loaded[0].revision == 4
 
 
-def test_newly_trusted_signed_candidate_repairs_untrusted_cache(
-    tmp_path: Path,
-) -> None:
-    config = Config(
-        project="conformance",
-        environment="test",
-        cache_dir=tmp_path,
-        require_signed_snapshots=True,
-    )
+def test_checksum_candidate_replaces_legacy_signed_cache(tmp_path: Path) -> None:
+    config = _config(tmp_path)
     cache = tmp_path / "conformance-test.json"
-    cache.write_bytes(_snapshot(3, 3).to_json())
-    private_key = Ed25519PrivateKey.generate()
-    trusted = {"primary": private_key.public_key()}
-    signed = Snapshot(seal_snapshot(_snapshot(4, 4).data, "primary", private_key))
-
-    with pytest.raises(ValueError, match="signature is required"):
-        load_cache(config, trusted)
-    save_cache(config, signed, trusted)
-
-    loaded = load_cache(config, trusted)
+    signed = Snapshot(seal_snapshot(_snapshot(3, 3).data, "primary", Ed25519PrivateKey.generate()))
+    cache.write_bytes(signed.to_json())
+    with pytest.raises(ValueError, match="signing is disabled"):
+        load_cache(config, {})
+    save_cache(config, _snapshot(4, 4), {})
+    loaded = load_cache(config, {})
     assert loaded is not None and loaded[0].revision == 4
 
 
@@ -115,7 +104,7 @@ def test_scopes_with_identical_legacy_names_retain_independent_revisions(tmp_pat
     ]
     for revision, config in enumerate(configs, 1):
         data = {**_snapshot(revision, 1).data, "project": config.project, "environment": config.environment}
-        save_cache(config, Snapshot(data), {})
+        save_cache(config, Snapshot(seal_snapshot(data)), {})
     for revision, config in enumerate(configs, 1):
         loaded = load_cache(config, {})
         assert loaded is not None and loaded[0].revision == revision
@@ -130,4 +119,4 @@ def _snapshot(revision: int, value: int) -> Snapshot:
     data["etag"] = f"snapshot-{revision}"
     data["flags"]["disabled"]["offVariant"] = "one"
     data["flags"]["disabled"]["variants"]["one"] = value
-    return Snapshot(data)
+    return Snapshot(seal_snapshot(data))

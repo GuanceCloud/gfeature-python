@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from http.client import HTTPException
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlencode
@@ -31,6 +33,8 @@ class Transport:
         url: str,
         body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
+        *,
+        snapshot: bool = False,
     ) -> Response:
         payload = None
         if body is not None:
@@ -45,22 +49,34 @@ class Transport:
         request = urllib.request.Request(
             self._url(url), data=payload, headers=headers, method=method
         )
+        deadline = time.monotonic() + self._config.timeout
         try:
             with self._opener.open(request, timeout=self._config.timeout) as response:
                 return Response(
                     status=response.status,
                     headers=response.headers,
-                    body=_bounded_read(response, self._config.max_payload_bytes),
+                    body=self._response_body(response, response.status, snapshot, deadline),
                 )
         except urllib.error.HTTPError as error:
             try:
                 return Response(
                     status=error.code,
                     headers=error.headers,
-                    body=_bounded_read(error, self._config.max_payload_bytes),
+                    body=self._response_body(error, error.code, snapshot, deadline),
                 )
             finally:
                 error.close()
+
+    def _response_body(self, stream: Any, status: int, snapshot: bool, deadline: float | None = None) -> bytes:
+        if not snapshot or status == 200:
+            return _bounded_read(stream, self._config.max_payload_bytes, deadline)
+        if status == 404:
+            try:
+                return _bounded_read(stream, min(4096, self._config.max_payload_bytes), deadline)
+            except (OSError, ValueError, HTTPException):
+                # Keep the authoritative status even if empty-view metadata is unreadable.
+                pass
+        return b""
 
     def open_stream(
         self, url: str, extra_headers: dict[str, str] | None = None
@@ -100,7 +116,8 @@ class Transport:
             headers["X-Token"] = token
         if extra:
             headers.update(extra)
-        inject(headers)
+        if not self._config.telemetry.disabled:
+            inject(headers)
         return headers
 
 
@@ -114,11 +131,16 @@ def parse_json(response: Response) -> dict[str, Any]:
     return parsed
 
 
-def _bounded_read(stream: Any, limit: int) -> bytes:
+def _bounded_read(stream: Any, limit: int, deadline: float | None = None) -> bytes:
     chunks: list[bytes] = []
     remaining = limit + 1
     while remaining > 0:
-        chunk = cast(bytes, stream.read(remaining))
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("response deadline exceeded")
+            _set_stream_read_timeout(stream, left)
+        chunk = cast(bytes, stream.read(min(remaining, 65536)))
         if not chunk:
             break
         chunks.append(chunk)

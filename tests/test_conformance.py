@@ -50,24 +50,21 @@ def test_integrity_v1_shared_vector() -> None:
     assert integrity["checksum"] == vector["expectedChecksum"]
     assert integrity["signature"] == vector["expectedSignature"]
     snapshot = Snapshot(sealed)
-    snapshot.verify({vector["keyId"]: private_key.public_key()}, True)
+    with pytest.raises(ValueError, match="signing is disabled"):
+        snapshot.verify({vector["keyId"]: private_key.public_key()}, True)
 
 
-def test_signed_snapshot_cache_serialization_preserves_original_document() -> None:
+def test_checksum_snapshot_cache_serialization_preserves_original_document() -> None:
     vector = json.loads(
-        (ROOT / "testdata/integrity-v1/cache-roundtrip.json").read_text()
+        (ROOT / "testdata/integrity-v1/checksum-roundtrip.json").read_text()
     )
-    public_key = Ed25519PrivateKey.from_private_bytes(
-        base64.b64decode(vector["seedBase64"])
-    ).public_key()
-    trusted = {vector["keyId"]: public_key}
     snapshot = Snapshot(vector["snapshot"])
-    snapshot.verify(trusted, True)
+    snapshot.verify({}, False)
     payload = snapshot.to_json()
     serialized = json.loads(payload)
     assert serialized["segments"] == {}
     assert serialized["flags"]["enabled"]["rules"] == []
-    Snapshot.from_json(payload).verify(trusted, True)
+    Snapshot.from_json(payload).verify({}, False)
 
 
 def test_revision_v1_shared_vector() -> None:

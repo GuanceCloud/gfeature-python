@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from openfeature.evaluation_context import EvaluationContext
 
+from gfeature.integrity import seal_snapshot
 from gfeature import (
     Config,
     GFeatureProvider,
@@ -91,7 +92,7 @@ def test_guard_advances_before_cache_install(tmp_path: Path) -> None:
     cache_config = Config(
         project="conformance", environment="test", cache_dir=tmp_path
     )
-    save_cache(cache_config, Snapshot(data), {})
+    save_cache(cache_config, Snapshot(seal_snapshot(data)), {})
     guard = MemoryGuard()
     provider = GFeatureProvider(
         Config(

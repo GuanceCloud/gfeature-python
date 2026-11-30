@@ -16,6 +16,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
 
+from gfeature.integrity import seal_snapshot
 from gfeature import (
     Config,
     GFeatureProvider,
@@ -263,7 +264,7 @@ def test_shutdown_waits_for_in_flight_refresh() -> None:
     refresh_started = threading.Event()
     release_refresh = threading.Event()
     requests = 0
-    payload = json.dumps(_snapshot()).encode()
+    payload = json.dumps(seal_snapshot(_snapshot())).encode()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802

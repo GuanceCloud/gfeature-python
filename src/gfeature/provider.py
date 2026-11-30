@@ -77,6 +77,8 @@ class GFeatureProvider(AbstractProvider):
     def shutdown(self) -> None:
         with self._operation_lock:
             self._runtime.shutdown()
+            if self._telemetry.direct:
+                self._telemetry.direct.flush()
 
     def resolve_boolean_details(
         self,

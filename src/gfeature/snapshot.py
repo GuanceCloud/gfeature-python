@@ -60,6 +60,18 @@ class Snapshot:
     ) -> None:
         verify_integrity(self._document, trusted_keys, require_signature)
 
+    def _verify_delivered_integrity(
+        self, trusted_keys: Mapping[str, Any], require_signature: bool
+    ) -> None:
+        integrity = self._document.get("integrity")
+        if integrity is None and not require_signature:
+            raise ValueError("snapshot integrity is required")
+        if isinstance(integrity, dict) and not integrity.get("signature") and any(
+            field in integrity for field in ("keyId", "signatureAlgorithm", "signature")
+        ):
+            raise ValueError("snapshot signature metadata requires a signature")
+        self.verify(trusted_keys, require_signature)
+
     def evaluate(
         self,
         flag_key: str,

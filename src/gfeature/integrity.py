@@ -26,26 +26,56 @@ def verify_integrity(
     require_signature: bool,
 ) -> None:
     integrity = snapshot.get("integrity")
+    if require_signature or trusted_keys or (
+        isinstance(integrity, dict) and {"signature", "keyId", "signatureAlgorithm"}.intersection(integrity)
+    ):
+        raise ValueError("snapshot signing is disabled")
+    _verify_integrity(snapshot, {}, False)
+
+
+def _verify_integrity(snapshot: dict[str, Any], trusted_keys: Mapping[str, Any], require_signature: bool) -> None:
+    integrity = snapshot.get("integrity")
     if integrity is None:
         if require_signature:
             raise ValueError("snapshot signature is required")
         return
+    if not isinstance(integrity, dict):
+        raise ValueError("snapshot integrity must be an object")
+    if integrity.get("algorithm") != "sha256" or integrity.get("canonicalization") != "JCS":
+        raise ValueError("unsupported snapshot integrity metadata")
+    checksum = integrity.get("checksum")
+    if not isinstance(checksum, str) or len(checksum) != 64 or checksum.lower() != checksum:
+        raise ValueError("snapshot checksum must be a SHA-256 hex digest")
+    try:
+        if len(bytes.fromhex(checksum)) != 32:
+            raise ValueError("snapshot checksum must be a SHA-256 hex digest")
+    except ValueError as error:
+        raise ValueError("snapshot checksum must be a SHA-256 hex digest") from error
     digest = hashlib.sha256(canonical_payload(snapshot)).digest()
     expected = digest.hex()
-    if not hmac.compare_digest(expected, integrity["checksum"]):
+    if not hmac.compare_digest(expected, checksum):
         raise ValueError("snapshot checksum mismatch")
-    signature_text = integrity.get("signature")
+    signature_text = integrity.get("signature", "")
+    if not isinstance(signature_text, str):
+        raise ValueError("snapshot signature metadata must be strings")
     if not signature_text:
+        if integrity.get("keyId") or integrity.get("signatureAlgorithm"):
+            raise ValueError("snapshot signature metadata requires a signature")
         if require_signature:
             raise ValueError("snapshot signature is required")
         return
-    key_id = integrity["keyId"]
+    key_id = integrity.get("keyId")
+    if not isinstance(key_id, str) or not key_id or integrity.get("signatureAlgorithm") != "ed25519":
+        raise ValueError("snapshot signature is not valid Ed25519 metadata")
     if key_id not in trusted_keys:
         raise ValueError(f"snapshot signing key {key_id!r} is not trusted")
     public_key = _public_key(trusted_keys[key_id])
     try:
-        public_key.verify(base64.b64decode(signature_text, validate=True), digest)
-    except InvalidSignature as error:
+        signature_bytes = base64.b64decode(signature_text, validate=True)
+        if len(signature_bytes) != 64:
+            raise ValueError("snapshot signature is not valid Ed25519 base64")
+        public_key.verify(signature_bytes, digest)
+    except (InvalidSignature, ValueError) as error:
         raise ValueError("snapshot signature verification failed") from error
 
 

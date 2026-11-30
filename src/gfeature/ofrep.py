@@ -38,6 +38,8 @@ class OfrepClient:
     def evaluate(
         self, flag_key: str, default_value: Any, context: dict[str, Any]
     ) -> Resolution:
+        if not flag_key or flag_key in {".", ".."} or any(c in flag_key for c in "\r\n\x00"):
+            return error_resolution(default_value, "FLAG_NOT_FOUND", "invalid flag key")
         endpoint = (
             self._config.runtime_url("/ofrep/v1/evaluate/flags/")
             + f"{quote(flag_key, safe='')}"
@@ -89,10 +91,14 @@ class OfrepClient:
             except ValueError as error:
                 return error_resolution(default_value, "PARSE_ERROR", str(error))
         metadata = _metadata(result.get("metadata"))
+        variant_raw = result.get("variant")
+        variant = variant_raw if isinstance(variant_raw, str) else None
+        reason_raw = result.get("reason")
+        reason = reason_raw if isinstance(reason_raw, str) else "UNKNOWN"
         return Resolution(
             value=result.get("value", default_value),
-            variant=result.get("variant"),
-            reason=str(result.get("reason", "UNKNOWN")),
+            variant=variant,
+            reason=reason,
             metadata=metadata,
         )
 

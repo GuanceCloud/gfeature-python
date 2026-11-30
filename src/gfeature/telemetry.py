@@ -9,6 +9,7 @@ from opentelemetry.trace import SpanKind, Status, StatusCode
 from openfeature.hook import Hook
 
 from .config import Config
+from .datakit_metrics import DataKitMeter
 from .resolution import Resolution
 
 INSTRUMENTATION_NAME = "gfeature-python"
@@ -17,6 +18,7 @@ INSTRUMENTATION_NAME = "gfeature-python"
 class Telemetry:
     def __init__(self, config: Config):
         self.enabled = not config.telemetry.disabled
+        self.direct = DataKitMeter.configured() if self.enabled else None
         if not self.enabled:
             return
         self._base = {
@@ -29,7 +31,7 @@ class Telemetry:
             INSTRUMENTATION_NAME,
             tracer_provider=config.telemetry.tracer_provider,
         )
-        meter = metrics.get_meter(
+        meter = self.direct or metrics.get_meter(
             INSTRUMENTATION_NAME,
             meter_provider=config.telemetry.meter_provider,
         )
@@ -82,7 +84,8 @@ class Telemetry:
     def record_sse_event(self, event_type: str) -> None:
         if not self.enabled:
             return
-        attributes = self._attributes(**{"gfeature.sse.event_type": event_type})
+        label = "snapshot" if event_type == "snapshot" else "other"
+        attributes = self._attributes(**{"gfeature.sse.event_type": label})
         self._sse_events.add(1, attributes)
         trace.get_current_span().add_event("gfeature.sse.event", attributes)
 

@@ -1,13 +1,97 @@
 # GFeature Python Provider
 
-Python 3.10+ server-side OpenFeature Provider for GFeature.
+Python 3.10+ server-side OpenFeature Provider for GFeature. Stable releases start at `0.3.0`. The install commands below use the `v0.3.0` GitHub tag once published.
 
 - [Connect Python to Guance with Beacon or OpenTelemetry](#beacon-and-opentelemetry)
 - [Verify in Guance](#verify-the-result)
 
+## Send metrics to the gfeature measurement
+
+For both local snapshot and remote OFREP evaluation, set these variables before
+starting the application. Use your DataKit HTTP writer and your application service name.
+
+```sh
+export GFEATURE_METRICS_EXPORTER=datakit
+export GFEATURE_DATAKIT_METRICS_ENDPOINT='<YOUR_DATAKIT_BASE_URL>/v1/write/metric'
+export OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>'
+```
+
+Set the four [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
+
+From the Python SDK directory containing `pyproject.toml`, install the provider in your virtual environment for the [Python example](examples/read_flag.py).
+
+```sh
+python -m pip install .
+```
+
+```sh
+GFEATURE_MODE=local_snapshot python examples/read_flag.py
+GFEATURE_MODE=remote_ofrep python examples/read_flag.py
+```
+
+Group the evaluation count by `gfeature_mode` to see `local_snapshot` and `remote_ofrep` separately.
+
+In Guance Metrics, select **gfeature** and sum **gfeature.evaluations** over the
+time window. Filter on `service` and `gfeature_outcome=success`, then group by
+`feature_flag_result_variant`. Each point contains the increment for that
+interval. Duration fields use milliseconds and include cumulative buckets.
+
+The SDK flushes about ten seconds after the first sample in a window and at
+provider shutdown. Close the provider before exiting a short-lived process.
+
+The default `otel` mode delegates metrics to your application's OpenTelemetry
+provider. With DataKit's default OTLP mapping, select `otel_service` for that
+mode and for data collected before switching. Traces use your application's
+OpenTelemetry tracer in both modes. To roll back, set `GFEATURE_METRICS_EXPORTER=otel`
+and switch the dashboard back at the same time.
+
+## Local and remote evaluation
+
+[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its four
+`GFEATURE_*` connection settings. For a published flag, set the following in your application
+shell and substitute its Boolean flag key in the example.
+
+```sh
+export GFEATURE_ENDPOINT='<YOUR_DATAWAY_BASE_URL>'
+export GFEATURE_CLIENT_TOKEN='<YOUR_WORKSPACE_CLIENT_TOKEN>'
+export GFEATURE_PROJECT='<YOUR_WORKSPACE_UUID>'
+export GFEATURE_ENVIRONMENT='<YOUR_ENVIRONMENT_KEY>'
+```
+
+Install the provider in your [application virtual environment](#install-gfeature-and-opentelemetry).
+Save this as `read_flag.py`.
+
+```python
+from gfeature import GFeatureProvider, load_config_from_env
+from openfeature import api
+from openfeature.evaluation_context import EvaluationContext
+
+try:
+    api.set_provider_and_wait(GFeatureProvider(load_config_from_env()))
+    context = EvaluationContext(targeting_key="user-42", attributes={"plan": "pro"})
+    result = api.get_client().get_boolean_details("demo.enabled", False, context)
+    print(f"{str(result.value).lower()} / {result.variant} / {result.reason}")
+finally:
+    api.shutdown()
+```
+
+**Local snapshot.** The provider downloads the snapshot and evaluates the rule in your process.
+
+```sh
+GFEATURE_MODE=local_snapshot python read_flag.py
+```
+
+**Remote OFREP.** The provider sends the flag key and evaluation context to the endpoint for each read.
+
+```sh
+GFEATURE_MODE=remote_ofrep python read_flag.py
+```
+
+With the bundled mock, both runs print `true / on / TARGETING_MATCH`.
+
 ## Beacon and OpenTelemetry
 
-**Connecting GFeature to Guance requires OpenTelemetry export.** Start
+**For the default OTel metrics path and for tracing, configure OpenTelemetry.** Start
 OpenTelemetry before registering the GFeature Provider. The first example calls
 `initialize()` to configure both OTLP exporters from the environment.
 If your application already initializes OpenTelemetry, reuse its providers
@@ -27,7 +111,7 @@ Python SDK repository, install the provider and OTLP/HTTP exporters into it.
 ```sh
 python3 -m venv /tmp/gfeature-python-venv
 . /tmp/gfeature-python-venv/bin/activate
-python -m pip install git+ssh://git@github.com/GuanceCloud/gfeature-python.git opentelemetry-distro opentelemetry-exporter-otlp-proto-http
+python -m pip install git+ssh://git@github.com/GuanceCloud/gfeature-python.git@v0.3.0 opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 ```
 
 ### Prepare the DataKit receiver
@@ -136,7 +220,7 @@ to Beacon. Create a dedicated virtual environment for this example.
 ```sh
 python3 -m venv /tmp/gfeature-python-beacon-venv
 . /tmp/gfeature-python-beacon-venv/bin/activate
-python -m pip install git+ssh://git@github.com/GuanceCloud/gfeature-python.git beacon-otel
+python -m pip install git+ssh://git@github.com/GuanceCloud/gfeature-python.git@v0.3.0 beacon-otel
 ```
 
 Save this as `/tmp/gfeature-python-agent.py`:
@@ -213,7 +297,7 @@ the span error status and record an exception.
 The three span events attach to the active span when available and carry the
 same attributes as their corresponding counters.
 
-In Guance Metrics, select `otel_service` and the `gfeature.evaluations` field.
+In Guance Metrics with the default OTel exporter, select `otel_service` and the `gfeature.evaluations` field.
 For evaluation counts per flag and variant, group by the extracted tags
 `feature_flag_key` and `feature_flag_result_variant` when they are available.
 DataKit replaces dots with underscores in extracted attribute names. Histogram fields carry suffixes such as
@@ -232,14 +316,23 @@ the SDK's `pyproject.toml`. Both packages are written to `dist/`.
 ETag, cache/stale fallback, and manual refresh. `Mode.REMOTE_OFREP` evaluates at
 the center and performs a startup health check by default.
 
+Snapshot or SSE authorization failures (HTTP 401/403) discard the active
+snapshot and retire its disk-cache generation. A confirmed `404 VIEW_EMPTY`
+also records the published empty revision, so a snapshot at or below that
+revision cannot be restored. Temporary snapshot failures such as HTTP 429/503
+can still use a previously verified snapshot within the stale limit. Endpoint
+caches are scoped by the endpoint and configured credential. With a dynamic
+token source, keep the source on one binding and use separate cache directories
+for different bindings. Upgrading from an unscoped cache requires one online
+fetch to populate the scoped cache.
+
 Every top-level context, object value, and programmatic snapshot JSON graph is
 limited to 100,000 logical value nodes and 128 levels. Validation happens before
 copying or serialization, so cyclic or heavily shared caller-owned graphs fail
 closed.
 
-Use `trusted_signing_keys` with `require_signed_snapshots=True` to require
-Ed25519 signatures. Snapshot checksum verification always uses RFC 8785 JCS and
-SHA-256.
+The local Provider verifies RFC 8785 JCS/SHA-256 on network and cache reads.
+The SDK accepts checksum-only delivery. Signed snapshots, nonempty trust bundles and attempts to enable Ed25519 verification are rejected.
 
 For rollback protection outside the replaceable cache, set
 `snapshot_revision_guard` to an application object implementing

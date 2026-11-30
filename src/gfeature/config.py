@@ -39,7 +39,7 @@ class Config:
     project: str
     environment: str
     endpoint: str = ""
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     token_source: TokenSource | None = None
     mode: Mode = Mode.LOCAL_SNAPSHOT
     http_opener: OpenerDirector | None = None
@@ -65,6 +65,8 @@ class Config:
     client_token: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
+        if self.require_signed_snapshots or self.trusted_signing_keys:
+            raise ValueError("snapshot signing is disabled")
         if self.client_token:
             if not self.endpoint:
                 raise ValueError("DataWay requires endpoint")
@@ -72,6 +74,15 @@ class Config:
                 raise ValueError("invalid or conflicting DataWay credentials")
         if not self.project or not self.environment:
             raise ValueError("project and environment are required")
+        if (
+            self.project in {".", ".."}
+            or self.environment in {".", ".."}
+            or any(c in self.project for c in "\r\n\x00")
+            or any(c in self.environment for c in "\r\n\x00")
+        ):
+            raise ValueError("project and environment must not be dot segments or contain control characters")
+        if any(c in self.api_key for c in "\r\n"):
+            raise ValueError("api_key contains a newline")
         if self.mode not in (Mode.LOCAL_SNAPSHOT, Mode.REMOTE_OFREP):
             raise ValueError(f"unsupported provider mode {self.mode!r}")
         durations = (self.timeout, self.refresh_interval, self.max_stale)
@@ -119,6 +130,8 @@ class Config:
             )
         endpoint = self.endpoint.rstrip("/")
         if endpoint:
+            if any(c in endpoint for c in "\r\n\t\x00"):
+                raise ValueError("endpoint must not contain control characters")
             parsed = urlsplit(endpoint)
             if (
                 parsed.scheme not in {"http", "https"}

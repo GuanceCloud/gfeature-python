@@ -17,6 +17,7 @@ import pytest
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.exception import ErrorCode, ProviderNotReadyError
 
+from gfeature.integrity import seal_snapshot
 from gfeature import (
     Config,
     GFeatureProvider,
@@ -36,6 +37,7 @@ def test_sse_event_limit_counts_empty_data_lines() -> None:
         config=SimpleNamespace(
             endpoint="https://flags.example.test", client_token="", max_sse_event_bytes=1_024
         ),
+        cache_state_for_stream=lambda: None,
         quoted_project="demo",
         quoted_environment="test",
         stopping=False,
@@ -103,6 +105,7 @@ def test_sse_open_finishing_after_stop_cannot_register_stream() -> None:
 
     runtime = SimpleNamespace(
         config=SimpleNamespace(endpoint="https://flags.example.test", client_token="", max_sse_event_bytes=1_024),
+        cache_state_for_stream=lambda: None,
         quoted_project="demo", quoted_environment="test", stopping=False,
         transport=SimpleNamespace(open_stream=open_stream), current_snapshot=lambda: None,
         set_stream=streams.append, set_sse_connected=connections.append,
@@ -131,7 +134,7 @@ def test_shutdown_before_initialize_is_terminal() -> None:
 
 def test_future_cache_timestamp_fails_closed(tmp_path: Path) -> None:
     cache = tmp_path / "conformance-test.json"
-    cache.write_text(json.dumps(_snapshot(1, "snapshot-1", 1)))
+    cache.write_text(json.dumps(seal_snapshot(_snapshot(1, "snapshot-1", 1))))
     future = time.time() + 60
     os.utime(cache, (future, future))
     provider = GFeatureProvider(
@@ -156,7 +159,7 @@ def test_generated_time_prevents_fresh_cache_mtime_extending_stale_use(
 ) -> None:
     cached = _snapshot(1, "snapshot-1", 1)
     cached["generatedAt"] = "2000-01-01T00:00:00Z"
-    (tmp_path / "conformance-test.json").write_text(json.dumps(cached))
+    (tmp_path / "conformance-test.json").write_text(json.dumps(seal_snapshot(cached)))
     provider = GFeatureProvider(Config(
         project="conformance", environment="test", cache_dir=tmp_path,
         max_stale=1, telemetry=TelemetryConfig(disabled=True),
@@ -182,6 +185,7 @@ def test_malformed_sse_revision_types_never_trigger_refresh() -> None:
         config=SimpleNamespace(
             endpoint="https://flags.example.test", client_token="", max_sse_event_bytes=1_024
         ),
+        cache_state_for_stream=lambda: None,
         quoted_project="demo",
         quoted_environment="test",
         stopping=False,
@@ -210,7 +214,7 @@ def test_sse_refresh_cache_and_revision_immutability(tmp_path: Path) -> None:
         def do_GET(self) -> None:  # noqa: N802
             if self.path.endswith("/snapshot"):
                 state["requests"] += 1
-                self._write_json(state["snapshot"])
+                self._write_json(seal_snapshot(state["snapshot"]))
                 return
             if self.path.endswith("/events"):
                 state["last_event_id"] = state["last_event_id"] or self.headers.get(

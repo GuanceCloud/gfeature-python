@@ -344,7 +344,7 @@ def _validate_integrity_shape(integrity: Any) -> None:
         digest = bytes.fromhex(checksum)
     except (TypeError, ValueError) as error:
         raise ValueError("snapshot checksum must be a SHA-256 hex digest") from error
-    if len(digest) != 32 or checksum.lower() != checksum:
+    if len(checksum) != 64 or len(digest) != 32 or checksum.lower() != checksum:
         raise ValueError("snapshot checksum must be a SHA-256 hex digest")
     signature = integrity.get("signature", "")
     if not isinstance(signature, str):
