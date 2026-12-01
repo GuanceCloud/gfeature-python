@@ -102,7 +102,11 @@ class Transport:
     def _url(self, url: str) -> str:
         if not self._config.client_token:
             return url
-        return url + "?" + urlencode({"project": self._config.project, "environment": self._config.environment, "to_headless": "true"})
+        query = {}
+        if self._config.project:
+            query["project"] = self._config.project
+        query.update(environment=self._config.environment, to_headless="true")
+        return url + "?" + urlencode(query)
 
     def headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         headers = {

@@ -520,13 +520,9 @@ class SnapshotRuntime:
             self._last_error_operation = ""
 
     def _verify_scope(self, snapshot: Snapshot) -> None:
-        if (
-            snapshot.project != self.config.project
-            or snapshot.environment != self.config.environment
-        ):
+        if not self.config.matches_snapshot_scope(snapshot.project, snapshot.environment):
             raise ValueError(
-                f"snapshot scope is {snapshot.project}/{snapshot.environment}, "
-                f"want {self.config.project}/{self.config.environment}"
+                f"snapshot scope mismatch (project {snapshot.project!r}, environment {snapshot.environment!r})"
             )
 
     def _guard_snapshot(self, snapshot: Snapshot) -> None:

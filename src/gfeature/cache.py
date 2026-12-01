@@ -87,7 +87,7 @@ def load_cache(
         return None
     state = cache_state(config) if state is None else state
     path = _cache_path(config, state)
-    if not path.exists():
+    if config.project and not path.exists():
         path = path.parent / f"{_safe(config.project)}-{_safe(config.environment)}.json"
         if len(os.fsencode(path.name)) > 255:
             return None
@@ -110,10 +110,7 @@ def load_cache(
         try:
             snapshot = Snapshot.from_json(payload)
             snapshot._verify_delivered_integrity(trusted_keys, config.require_signed_snapshots)
-            if (
-                snapshot.project != config.project
-                or snapshot.environment != config.environment
-            ):
+            if not config.matches_snapshot_scope(snapshot.project, snapshot.environment):
                 raise ValueError("cache snapshot scope mismatch")
         except ValueError as error:
             raise _RejectedCacheError(str(error)) from error
@@ -137,7 +134,7 @@ def save_cache(
     if config.cache_dir is None:
         return
     snapshot._verify_delivered_integrity(trusted_keys, config.require_signed_snapshots)
-    if snapshot.project != config.project or snapshot.environment != config.environment:
+    if not config.matches_snapshot_scope(snapshot.project, snapshot.environment):
         raise ValueError("snapshot cache scope mismatch")
     state = cache_state(config) if state is None else state
     if snapshot.revision <= state.empty_revision:

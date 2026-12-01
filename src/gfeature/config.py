@@ -36,8 +36,8 @@ class TelemetryConfig:
 
 @dataclass(frozen=True)
 class Config:
-    project: str
-    environment: str
+    project: str = ""
+    environment: str = ""
     endpoint: str = ""
     api_key: str = field(default="", repr=False)
     token_source: TokenSource | None = None
@@ -72,8 +72,10 @@ class Config:
                 raise ValueError("DataWay requires endpoint")
             if self.api_key or self.token_source or any(c in self.client_token for c in "\r\n"):
                 raise ValueError("invalid or conflicting DataWay credentials")
-        if not self.project or not self.environment:
-            raise ValueError("project and environment are required")
+        if not self.environment:
+            raise ValueError("environment is required")
+        if not self.project and not self.client_token:
+            raise ValueError("project is required for direct Center connections")
         if (
             self.project in {".", ".."}
             or self.environment in {".", ".."}
@@ -149,6 +151,9 @@ class Config:
             object.__setattr__(self, "cache_dir", Path(self.cache_dir))
         if self.logger is None:
             object.__setattr__(self, "logger", logging.getLogger("gfeature"))
+
+    def matches_snapshot_scope(self, project: str, environment: str) -> bool:
+        return environment == self.environment and (bool(self.client_token) or project == self.project)
 
     def runtime_url(self, path: str) -> str:
         return self.endpoint + ("/v1/gfeature" if self.client_token else "") + path
