@@ -6,12 +6,14 @@ from datetime import datetime, timedelta, timezone
 import re
 from typing import Any, cast
 
+from .semver import COMPARISONS, version_key
 from .version import EVALUATOR_VERSION, SNAPSHOT_SCHEMA_VERSION
 
 MAX_PREREQUISITE_DEPTH = 64
 MAX_JSON_NODES = 100_000
 MAX_SAFE_INTEGER = (1 << 53) - 1
 OPERATORS = {
+    *COMPARISONS,
     "equals",
     "not_equals",
     "starts_with",
@@ -263,6 +265,8 @@ def _validate_condition(condition: Any) -> None:
         raise ValueError(f"unsupported operator {operator!r}")
     if operator not in OPERATORS:
         raise ValueError(f"unsupported operator {operator!r}")
+    if operator in COMPARISONS and version_key(condition.get("value")) is None:
+        raise ValueError(f"operator {operator!r} requires a valid version string")
     if operator in {"equals", "not_equals"} and condition.get("value") is None:
         raise ValueError(f"operator {operator!r} requires value")
     if operator in {"starts_with", "ends_with"} and not isinstance(

@@ -6,6 +6,7 @@ import pytest
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.exception import ProviderNotReadyError
 
+from metrics_fixture import make_provider
 from gfeature import Config, GFeatureProvider, SnapshotSource, TelemetryConfig
 from gfeature.transport import Response
 
@@ -20,11 +21,11 @@ def test_backend_checksum_is_required_for_delivery_and_cache(
     config = Config(
         "ws1", "prod", endpoint="https://flags.example.test", cache_dir=tmp_path / "live",
         disable_sse=True, refresh_interval=3600, retry_initial=3600, retry_max=3600,
-        max_stale=3650 * 24 * 3600, telemetry=TelemetryConfig(disabled=True),
+        max_stale=3650 * 24 * 3600,
     )
 
     def provider(settings: Config) -> GFeatureProvider:
-        result = GFeatureProvider(settings)
+        result = make_provider(settings)
         monkeypatch.setattr(result._runtime.transport, "request_json", lambda *_, **__: response)
         return result
 

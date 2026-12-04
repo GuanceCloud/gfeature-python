@@ -27,7 +27,7 @@ def test_delta_windows_and_failed_write(monkeypatch):
         meter.flush()
     batches = [json.loads(call.args[2]) for call in connection.request.call_args_list]
     assert [batch[0]["fields"]["gfeature.evaluations"] for batch in batches] == fixture["windows"]
-    assert all(p["measurement"] == "gfeature" and p["tags"]["feature_flag_result_variant"] == "blue"
+    assert all(p["measurement"] == "otel_service" and p["tags"]["feature_flag_result_variant"] == "blue"
                and p["tags"]["__temporality"] == "delta" for batch in batches for p in batch)
     summary = batches[0][1]["fields"]
     assert {s: summary["gfeature.evaluation.duration_" + s] for s in fixture["summary"]} == fixture["summary"]

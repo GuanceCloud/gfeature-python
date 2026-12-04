@@ -31,6 +31,9 @@ class TrackingEvent:
     attributes: dict[str, Any]
 
 
+_METRICS_UNAVAILABLE = "configure OpenTelemetry Metrics by passing TelemetryConfig(meter_provider=...), configure the DataWay OTLP endpoint and headers, or select the DataKit metrics writer"
+
+
 class GFeatureProvider(AbstractProvider):
     def __init__(self, config: Config):
         if config.cache_dir is not None and config.endpoint:
@@ -60,9 +63,11 @@ class GFeatureProvider(AbstractProvider):
 
     def initialize(self, evaluation_context: EvaluationContext) -> None:
         with self._operation_lock:
-            if self._runtime.ready_for_evaluation():
-                return
             try:
+                if not self._telemetry.metrics_configured:
+                    raise RuntimeError(_METRICS_UNAVAILABLE)
+                if self._runtime.ready_for_evaluation():
+                    return
                 if (
                     self._config.mode is Mode.REMOTE_OFREP
                     and not self._config.disable_remote_health_check

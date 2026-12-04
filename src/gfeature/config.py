@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+
 import logging
 import math
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -32,6 +33,8 @@ class TelemetryConfig:
     disabled: bool = False
     tracer_provider: Any | None = None
     meter_provider: Any | None = None
+    exported_pipelines: Callable[[], Collection[str]] | None = None  # Deprecated; ignored.
+    logger_provider: Any | None = None
 
 
 @dataclass(frozen=True)

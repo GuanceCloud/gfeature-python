@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
 import time
+from urllib.parse import urlsplit
 from contextlib import contextmanager
 from typing import Any, Iterator
 
 from opentelemetry import metrics, trace
+from opentelemetry._logs import SeverityNumber, get_logger
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from openfeature.hook import Hook
 
@@ -15,10 +18,36 @@ from .resolution import Resolution
 INSTRUMENTATION_NAME = "gfeature-python"
 
 
+def _dataway_metrics_configured() -> bool:
+    protocol = os.getenv("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL") or os.getenv("OTEL_EXPORTER_OTLP_PROTOCOL")
+    if os.getenv("OTEL_SDK_DISABLED", "").lower() == "true" or (protocol and protocol != "http/protobuf"):
+        return False
+    endpoint = os.getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT") or (
+        os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "").rstrip("/") + "/v1/metrics"
+    )
+    headers = os.getenv("OTEL_EXPORTER_OTLP_METRICS_HEADERS") or os.getenv("OTEL_EXPORTER_OTLP_HEADERS") or ""
+    fields = {}
+    for entry in headers.split(","):
+        key, _, value = entry.strip().partition("=")
+        fields[key.lower()] = value.strip()
+    exporters = {name.strip() for name in (os.getenv("OTEL_METRICS_EXPORTER") or "otlp").split(",")}
+    try:
+        url = urlsplit(endpoint)
+        return ("otlp" in exporters and "none" not in exporters
+                and url.scheme in ("http", "https") and bool(url.hostname) and url.path == "/otel/v1/metrics"
+                and bool(fields.get("x-token")) and fields.get("to-headless") == "true")
+    except ValueError:
+        return False
+
+
 class Telemetry:
     def __init__(self, config: Config):
         self.enabled = not config.telemetry.disabled
         self.direct = DataKitMeter.configured() if self.enabled else None
+        self.metrics_configured = self.enabled and (
+            self.direct is not None or config.telemetry.meter_provider is not None or _dataway_metrics_configured()
+        )
+        self._logs = get_logger(INSTRUMENTATION_NAME, logger_provider=config.telemetry.logger_provider)
         if not self.enabled:
             return
         self._base = {
@@ -132,6 +161,7 @@ class Telemetry:
         }
         self._evaluations.add(1, result)
         self._evaluation_duration.record((time.monotonic() - started) * 1000, result)
+        self._logs.emit(body="gfeature.evaluate", attributes=result, severity_number=SeverityNumber.INFO)
         span.set_attributes(result)
         if resolution.error_code:
             span.set_status(Status(StatusCode.ERROR, resolution.error_message))

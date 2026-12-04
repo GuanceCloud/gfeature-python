@@ -10,6 +10,7 @@ import pytest
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.exception import ErrorCode, ProviderNotReadyError
 
+from metrics_fixture import make_provider
 from gfeature import Config, GFeatureProvider, Mode
 from gfeature.transport import Response
 
@@ -24,7 +25,7 @@ def test_dataway_optional_project_on_all_runtime_requests(monkeypatch, project, 
                     disable_sse=True, mode=mode)
     if project:
         config = replace(config, project=project)
-    provider = GFeatureProvider(config)
+    provider = make_provider(config)
     paths = []
     transport = provider._runtime.transport
 
@@ -62,7 +63,7 @@ def test_dataway_project_cache_and_scope(monkeypatch, tmp_path, project):
     reply = Response(200, {}, SNAPSHOT)
 
     def provider(settings):
-        instance = GFeatureProvider(settings)
+        instance = make_provider(settings)
         monkeypatch.setattr(instance._runtime.transport, "request_json", lambda *args, **kwargs: reply)
         return instance
 

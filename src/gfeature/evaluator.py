@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any, cast
 
 from .resolution import Resolution, error_resolution
+from .semver import COMPARISONS, matches_version
 from .validator import MAX_PREREQUISITE_DEPTH, matches_runtime_type, parse_rfc3339
 
 
@@ -244,6 +245,8 @@ def _condition_matches(condition: dict[str, Any], context: dict[str, Any]) -> bo
         return False
     left = context[condition["attribute"]]
     right = condition.get("value")
+    if operator in COMPARISONS:
+        return matches_version(operator, left, right)
     if operator == "equals":
         return values_equal(left, right)
     if operator == "not_equals":

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from openfeature.evaluation_context import EvaluationContext
 
+from metrics_fixture import make_provider
 from gfeature.integrity import seal_snapshot
 from gfeature import (
     Config,
@@ -52,7 +53,7 @@ def test_checkpoint_uses_shared_jcs_fingerprint() -> None:
 def test_guard_blocks_replay_and_store_failure() -> None:
     current = _snapshot(8, 8)
     guard = MemoryGuard(checkpoint_for_snapshot(Snapshot(current)))
-    replay = GFeatureProvider(
+    replay = make_provider(
         Config(
             project="conformance",
             environment="test",
@@ -63,7 +64,7 @@ def test_guard_blocks_replay_and_store_failure() -> None:
     with pytest.raises(Exception, match="revision guard"):
         replay.initialize(EvaluationContext())
 
-    conflict = GFeatureProvider(
+    conflict = make_provider(
         Config(
             project="conformance",
             environment="test",
@@ -75,7 +76,7 @@ def test_guard_blocks_replay_and_store_failure() -> None:
         conflict.initialize(EvaluationContext())
 
     guard.failure = RuntimeError("checkpoint store unavailable")
-    unavailable = GFeatureProvider(
+    unavailable = make_provider(
         Config(
             project="conformance",
             environment="test",
@@ -94,7 +95,7 @@ def test_guard_advances_before_cache_install(tmp_path: Path) -> None:
     )
     save_cache(cache_config, Snapshot(seal_snapshot(data)), {})
     guard = MemoryGuard()
-    provider = GFeatureProvider(
+    provider = make_provider(
         Config(
             project="conformance",
             environment="test",

@@ -17,6 +17,7 @@ import pytest
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.exception import ErrorCode, ProviderNotReadyError
 
+from metrics_fixture import make_provider
 from gfeature.integrity import seal_snapshot
 from gfeature import (
     Config,
@@ -80,7 +81,7 @@ def test_custom_opener_cannot_follow_redirects_with_authorization() -> None:
         config = Config(
             project="conformance", environment="test",
             endpoint=f"http://127.0.0.1:{origin.server_port}", api_key="secret",
-            http_opener=urllib.request.build_opener(), telemetry=TelemetryConfig(disabled=True),
+            http_opener=urllib.request.build_opener(),
         )
         assert Transport(config).request_json("GET", config.endpoint).status == 302
         assert received == []
@@ -123,9 +124,9 @@ def test_sse_open_finishing_after_stop_cannot_register_stream() -> None:
 
 
 def test_shutdown_before_initialize_is_terminal() -> None:
-    provider = GFeatureProvider(Config(
+    provider = make_provider(Config(
         project="conformance", environment="test", initial_snapshot=_snapshot(1, "snapshot-1", 1),
-        telemetry=TelemetryConfig(disabled=True),
+
     ))
     provider.shutdown()
     with pytest.raises(ProviderNotReadyError, match="shut down"):
@@ -137,12 +138,12 @@ def test_future_cache_timestamp_fails_closed(tmp_path: Path) -> None:
     cache.write_text(json.dumps(seal_snapshot(_snapshot(1, "snapshot-1", 1))))
     future = time.time() + 60
     os.utime(cache, (future, future))
-    provider = GFeatureProvider(
+    provider = make_provider(
         Config(
             project="conformance",
             environment="test",
             cache_dir=tmp_path,
-            telemetry=TelemetryConfig(disabled=True),
+
         )
     )
     try:
@@ -160,9 +161,9 @@ def test_generated_time_prevents_fresh_cache_mtime_extending_stale_use(
     cached = _snapshot(1, "snapshot-1", 1)
     cached["generatedAt"] = "2000-01-01T00:00:00Z"
     (tmp_path / "conformance-test.json").write_text(json.dumps(seal_snapshot(cached)))
-    provider = GFeatureProvider(Config(
+    provider = make_provider(Config(
         project="conformance", environment="test", cache_dir=tmp_path,
-        max_stale=1, telemetry=TelemetryConfig(disabled=True),
+        max_stale=1,
     ))
     try:
         provider.initialize(EvaluationContext())
@@ -247,7 +248,7 @@ def test_sse_refresh_cache_and_revision_immutability(tmp_path: Path) -> None:
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    provider = GFeatureProvider(_config(server, tmp_path, disable_sse=False))
+    provider = make_provider(_config(server, tmp_path, disable_sse=False))
     try:
         provider.initialize(EvaluationContext())
         _await(lambda: provider.diagnostics().revision == 2)
@@ -266,7 +267,7 @@ def test_sse_refresh_cache_and_revision_immutability(tmp_path: Path) -> None:
         server.server_close()
 
     config = _config(server, tmp_path, disable_sse=True)
-    cached = GFeatureProvider(config)
+    cached = make_provider(config)
     try:
         cached.initialize(EvaluationContext())
         assert cached.diagnostics().state is ProviderState.STALE
@@ -279,7 +280,7 @@ def test_sse_refresh_cache_and_revision_immutability(tmp_path: Path) -> None:
     finally:
         cached.shutdown()
     for other_config in (replace(config, endpoint=config.endpoint + "/other"), replace(config, api_key="other")):
-        other = GFeatureProvider(other_config)
+        other = make_provider(other_config)
         try:
             with pytest.raises(ProviderNotReadyError):
                 other.initialize(EvaluationContext())
@@ -313,7 +314,7 @@ def _config(
         retry_initial=0.02,
         retry_max=0.1,
         jitter_ratio=0,
-        telemetry=TelemetryConfig(disabled=True),
+
     )
 
 

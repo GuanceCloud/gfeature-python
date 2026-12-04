@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from openfeature.evaluation_context import EvaluationContext
 
+from metrics_fixture import make_provider
 from gfeature import Config, GFeatureProvider, Mode, Snapshot
 
 VECTORS = Path(__file__).resolve().parents[1] / "testdata" / "evaluator-rollout"
@@ -24,11 +25,11 @@ def test_invalid_rollout_fields(case: dict) -> None:
 def test_local_and_remote_rollout_vectors() -> None:
     source = json.loads((VECTORS / "snapshot.json").read_text(encoding="utf-8"))
     vectors = json.loads((VECTORS / "vectors.json").read_text(encoding="utf-8"))["cases"]
-    local = GFeatureProvider(Config(
+    local = make_provider(Config(
         project=source["project"], environment=source["environment"], initial_snapshot=source,
     ))
     endpoint = os.getenv("GFEATURE_TEST_OFREP_ENDPOINT")
-    remote = GFeatureProvider(Config(
+    remote = make_provider(Config(
         project=source["project"], environment=source["environment"], endpoint=endpoint, mode=Mode.REMOTE_OFREP,
     )) if endpoint else None
 

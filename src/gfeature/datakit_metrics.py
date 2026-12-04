@@ -29,7 +29,7 @@ class _Series:
 
     def points(self, stamp: int) -> list[dict[str, object]]:
         def point(fields: dict[str, float], tags: dict[str, str]) -> dict[str, object]:
-            return {"measurement": "gfeature", "tags": tags, "fields": fields, "time": stamp}
+            return {"measurement": "otel_service", "tags": tags, "fields": fields, "time": stamp}
 
         if not self.buckets:
             return [point({self.name: self.total}, self.tags)]
@@ -117,7 +117,7 @@ class DataKitMeter:
                     series.buckets = [0] * (len(_BOUNDS) + 1)
                 self.series[key] = series
                 if self.timer is None:
-                    self.timer = threading.Timer(10, self.flush)
+                    self.timer = threading.Timer(1, self.flush)
                     self.timer.daemon = True
                     self.timer.start()
             series.total += value

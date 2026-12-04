@@ -1,115 +1,76 @@
 # GFeature Python Provider
 
-Python 3.10+ server-side OpenFeature Provider for GFeature. Run the installation commands from the Python SDK directory containing `pyproject.toml`. [Python SDK source](https://github.com/GuanceCloud/gfeature-python)
+Python 3.10+ server-side OpenFeature Provider for GFeature.
 
-- [Connect Python to Guance with Beacon or OpenTelemetry](#beacon-and-opentelemetry)
+Download the v0.5.0 source, then run the commands below from its root.
+
+```sh
+git clone --branch v0.5.0 --depth 1 https://github.com/GuanceCloud/gfeature-python.git
+cd gfeature-python
+```
+
+- [Read your first flag](#read-your-first-flag)
+- [Use an existing agent or Beacon](#beacon-and-opentelemetry)
 - [Verify in Guance](#verify-the-result)
 
-## Send metrics to the gfeature measurement
+## Connect to DataWay
 
-For local snapshot or remote OFREP evaluation, select the DataKit exporter and
-set the URL of your DataKit HTTP metric writer before starting the application.
-
-```sh
-export GFEATURE_METRICS_EXPORTER=datakit
-export GFEATURE_DATAKIT_METRICS_ENDPOINT='<YOUR_DATAKIT_BASE_URL>/v1/write/metric'
-# export OTEL_SERVICE_NAME=checkout-api  # Optional service label for filtering metrics.
-```
-
-`OTEL_SERVICE_NAME` is optional. When it is unset or empty, metrics still go to
-`gfeature` and the writer omits the `service` tag. Set it to your application's
-service name to filter by service.
-
-Set the [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
-
-From the Python SDK directory containing `pyproject.toml`, install the provider in your virtual environment for the [Python example](examples/read_flag.py).
+Replace each placeholder, including the angle brackets, with your own value. In the application shell, set the DataWay base URL, the workspace Client Token and the key of the environment where the flag is published.
 
 ```sh
-python -m pip install .
+export GFEATURE_ENDPOINT='<DATAWAY_URL>'
+export GFEATURE_CLIENT_TOKEN='<CLIENT_TOKEN>'
+export GFEATURE_ENVIRONMENT='<ENVIRONMENT_KEY>'
 ```
+
+For your first read, copy the key of a published **Boolean** flag from Feature Flags and use the stable identifier of the user or subject you want to evaluate.
 
 ```sh
-GFEATURE_MODE=local_snapshot python examples/read_flag.py
-GFEATURE_MODE=remote_ofrep python examples/read_flag.py
+export FLAG_KEY='<FLAG_KEY>'
+export TARGETING_KEY='<YOUR_TARGETING_KEY>'
 ```
 
-Group the evaluation count by `gfeature_mode` to see `local_snapshot` and `remote_ofrep` separately.
+The read program uses these last two values for the call. In your application, pass the current subject's ID at evaluation time. If a targeting rule uses other attributes, add the corresponding values from your application to the evaluation context.
 
-In Guance Metrics, select **gfeature** and sum **gfeature.evaluations** over the
-time window. Filter on `gfeature_outcome=success`, then group by
-`feature_flag_result_variant`. Each point contains the increment for that
-interval. Duration fields use milliseconds and include cumulative buckets.
+For rules targeting an application version, pass the version as a string under the attribute key configured in Studio. [Application version targeting](docs/sdk-setup.md#target-users-by-application-version)
 
-The SDK flushes about ten seconds after the first sample in a window and at
-provider shutdown. Close the provider before exiting a short-lived process.
+### Read your first flag
 
-Tracing uses the application's OpenTelemetry tracer. To return metric export to the
-application's meter, set `GFEATURE_METRICS_EXPORTER=otel`.
-
-## Local and remote evaluation
-
-[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its
-`GFEATURE_*` connection settings. For a published flag, set the following in your application
-shell and substitute its Boolean flag key in the example.
+If your application already runs an OpenTelemetry agent, use the [agent setup](#beacon-and-opentelemetry). For a new application, create a virtual environment and install the DataWay extra from the SDK source directory:
 
 ```sh
-export GFEATURE_ENDPOINT='<YOUR_DATAWAY_BASE_URL>'
-export GFEATURE_CLIENT_TOKEN='<YOUR_WORKSPACE_CLIENT_TOKEN>'
-export GFEATURE_ENVIRONMENT='<YOUR_ENVIRONMENT_KEY>'
-# export GFEATURE_PROJECT=checkout  # Optional business name.
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install '.[dataway]'
 ```
 
-Choose a name such as `checkout` or
-`growth-experiment` if you want to label SDK telemetry. The SDK sends
-`project` only when configured. Kodo uses the Client Token to select the
-workspace, so both settings read the same flags for the same environment and context.
-
-For a direct-center connection, use the project in that center’s snapshot.
-The bundled mock uses `demo`.
-
-For the DataWay example, activate your application virtual environment and run
-`python -m pip install .` from the Python SDK directory containing `pyproject.toml`.
-Save this as `read_flag.py`.
+Save the following as `read_flag.py`. The DataWay helper uses your gateway and token to send metrics, traces and logs.
 
 ```python
+import os
+
 from gfeature import GFeatureProvider, load_config_from_env
+from gfeature_otel import dataway_metrics
 from openfeature import api
 from openfeature.evaluation_context import EvaluationContext
 
-try:
-    api.set_provider_and_wait(GFeatureProvider(load_config_from_env()))
-    context = EvaluationContext(targeting_key="user-42", attributes={"plan": "pro"})
-    result = api.get_client().get_boolean_details("demo.enabled", False, context)
-    print(f"{str(result.value).lower()} / {result.variant} / {result.reason}")
-finally:
-    api.shutdown()
+with dataway_metrics(load_config_from_env()) as config:
+    try:
+        api.set_provider_and_wait(GFeatureProvider(config))
+        context = EvaluationContext(targeting_key=os.environ["TARGETING_KEY"])
+        result = api.get_client().get_boolean_details(os.environ["FLAG_KEY"], False, context)
+        if result.error_code:
+            raise RuntimeError(result.error_message or result.error_code)
+        print(result.value, result.variant, result.reason)
+    finally:
+        api.shutdown()
 ```
 
-**Local snapshot.** The provider downloads the snapshot and evaluates the rule in your process.
-
-```sh
-GFEATURE_MODE=local_snapshot python read_flag.py
-```
-
-**Remote OFREP.** The provider sends the flag key and evaluation context to the endpoint for each read.
-
-```sh
-GFEATURE_MODE=remote_ofrep python read_flag.py
-```
-
-With the bundled mock, both runs print `true / on / TARGETING_MATCH`.
+Run `python read_flag.py` from the same shell. The program displays the value, variant and reason returned for your subject. Set `GFEATURE_MODE=remote_ofrep` to evaluate on the server, or `GFEATURE_MODE=local_snapshot` to evaluate in the application. To use a local DataKit for metrics, see [DataKit direct writes](docs/sdk-setup.md#datakit-direct-writes).
 
 ## Beacon and OpenTelemetry
 
-**For the default OTel metrics path and for tracing, configure OpenTelemetry.** Start
-OpenTelemetry before registering the GFeature Provider. The first example calls
-`initialize()` to configure both OTLP exporters from the environment.
-If your application already initializes OpenTelemetry, reuse its providers
-and verify that both exporters send to DataKit. Beacon can also initialize
-those providers at startup.
-
-For the Guance checks below, GFeature sends metric deltas directly to DataKit.
-The application's OpenTelemetry tracer exports `gfeature.evaluate` spans.
+Use this path when an OpenTelemetry or Beacon agent starts your application. The agent initializes the exporters before your code registers gFeature. If your application configures a metric reader in code, [pass its meter provider to gFeature](#explicit-telemetry-providers).
 
 ### Install GFeature and OpenTelemetry
 
@@ -121,61 +82,17 @@ python3 -m venv /tmp/gfeature-python-venv
 python -m pip install . opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 ```
 
-### Prepare the DataKit receiver
+### Configure the service
 
-In your target Guance workspace, open **Integrations → DataKit** and run the
-generated installation command on the DataKit host. On a standard Linux
-installation, copy the OpenTelemetry sample if the receiver is new:
+For an agent sending to DataWay, apply the [DataWay exporter settings](docs/sdk-setup.md#send-telemetry-to-guance) before startup. Optionally set `OTEL_SERVICE_NAME` to identify the application.
 
-```sh
-sudo cp /usr/local/datakit/conf.d/samples/opentelemetry.conf.sample \
-  /usr/local/datakit/conf.d/opentelemetry.conf
-```
-
-Use the existing `opentelemetry.conf` if the input is already configured.
-Check the HTTP routes under `[inputs.opentelemetry.http]`:
-
-```toml
-[inputs.opentelemetry.http]
-  trace_api = "/otel/v1/traces"
-  metric_api = "/otel/v1/metrics"
-```
-
-Run `sudo datakit service restart` on the DataKit host. From the Python host or
-container, run `curl -fsS http://127.0.0.1:9529/v1/ping`. If DataKit runs
-elsewhere, use its reachable address in the ping command and the OTLP
-endpoint below. See the [DataKit OpenTelemetry input](https://docs.guance.com/integrations/opentelemetry/)
-for container setup.
-
-### Configure the Python application
-
-[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its
-`GFEATURE_*` variables in the application terminal. Set the
-OpenTelemetry variables in the same terminal. `GFEATURE_ENDPOINT` points
-to the flag configuration service. `OTEL_EXPORTER_OTLP_ENDPOINT` points
-to DataKit.
-
-```sh
-export OTEL_SERVICE_NAME=gfeature-python-demo  # Optional. The APM example below filters by this name.
-export GFEATURE_METRICS_EXPORTER=datakit
-export GFEATURE_DATAKIT_METRICS_ENDPOINT=http://127.0.0.1:9529/v1/write/metric
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9529/otel
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-export OTEL_TRACES_EXPORTER=otlp
-export OTEL_METRICS_EXPORTER=otlp
-export OTEL_LOGS_EXPORTER=none
-export OTEL_METRIC_EXPORT_INTERVAL=5000
-```
-
-### Read your first flag
+### Read a flag with an agent
 
 Save this as `/tmp/gfeature-python-quickstart.py`. The HTTP/Protobuf exporters
-read the DataKit base URL above and append `/v1/traces` and `/v1/metrics`.
+read the shared DataWay exporter settings.
 
 ```python
-from opentelemetry.instrumentation.auto_instrumentation import initialize
-
-initialize()
+import os
 
 from gfeature import GFeatureProvider, load_config_from_env
 from openfeature import api
@@ -183,41 +100,29 @@ from openfeature.evaluation_context import EvaluationContext
 
 try:
     api.set_provider_and_wait(GFeatureProvider(load_config_from_env()))
-    context = EvaluationContext(targeting_key="user-42", attributes={"plan": "pro"})
-    details = api.get_client().get_boolean_details("demo.enabled", False, context)
+    context = EvaluationContext(targeting_key=os.environ["TARGETING_KEY"])
+    details = api.get_client().get_boolean_details(os.environ["FLAG_KEY"], False, context)
+    if details.error_code:
+        raise RuntimeError(details.error_message or details.error_code)
     print(f"{str(details.value).lower()} / {details.variant} / {details.reason}")
 finally:
     api.shutdown()
 ```
 
-Run the script:
+Start the script with the OTel agent:
 
 ```sh
-python /tmp/gfeature-python-quickstart.py
+opentelemetry-instrument python /tmp/gfeature-python-quickstart.py
 ```
 
-Let the process exit normally so GFeature flushes its metrics and OpenTelemetry flushes its spans. For a
-service, call `initialize()` before importing the application and any libraries
-it instruments. See
-[OpenTelemetry programmatic initialization](https://opentelemetry.io/docs/zero-code/python/troubleshooting/#use-programmatic-auto-instrumentation).
+Let the process exit normally so the exporters can flush the final batch.
 
 ### Verify the result
 
-1. Confirm the program prints `true / on / TARGETING_MATCH`. For your own
-   service, start it with telemetry configured and send a request that
-   reads a flag.
-2. In Guance **APM → Traces**, filter by service `gfeature-python-demo` and
-   open `gfeature.evaluate` for the flag `demo.enabled`.
-3. In Guance **Metrics**, select the `gfeature` measurement and filter by
-   `gfeature_outcome=success`. Sum `gfeature.evaluations`
-   over the run and group by `feature_flag_result_variant`. One successful read
-   of the demo flag adds one to `on`. For latency, inspect
-   the number of timed reads in `gfeature.evaluation.duration_count` and their
-   total milliseconds in `gfeature.evaluation.duration_sum`.
+1. Check that the read completed without an evaluation error. Compare the returned value, variant and reason with the published rules for your subject. A successful Boolean result can be `false`.
+2. In Metrics, select `otel_service` and inspect `gfeature.evaluations` and `gfeature.evaluation.duration_count`. For delta data, sum points by outcome across the selected interval. Use per-series increases for cumulative data.
+3. In Logs, find `gfeature.evaluate` for the same service and flag. Match its trace and span IDs to the evaluation span in APM. Select an always-on sampler for this verification.
 
-If traces arrive but counts are missing, confirm the running service has
-`GFEATURE_METRICS_EXPORTER=datakit` and that its DataKit HTTP writer accepts
-`POST /v1/write/metric`. Close the GFeature provider before the process exits.
 
 ### Start with Beacon
 
@@ -231,26 +136,10 @@ python3 -m venv /tmp/gfeature-python-beacon-venv
 python -m pip install . beacon-otel
 ```
 
-Save this as `/tmp/gfeature-python-agent.py`:
-
-```python
-from gfeature import GFeatureProvider, load_config_from_env
-from openfeature import api
-from openfeature.evaluation_context import EvaluationContext
-
-try:
-    api.set_provider_and_wait(GFeatureProvider(load_config_from_env()))
-    context = EvaluationContext(targeting_key="user-42", attributes={"plan": "pro"})
-    details = api.get_client().get_boolean_details("demo.enabled", False, context)
-    print(f"{str(details.value).lower()} / {details.variant} / {details.reason}")
-finally:
-    api.shutdown()
-```
-
-With the same `OTEL_*` settings above, start the application with Beacon:
+Start the [same application](#read-a-flag-with-an-agent) with Beacon:
 
 ```sh
-beacon python /tmp/gfeature-python-agent.py
+beacon python /tmp/gfeature-python-quickstart.py
 ```
 
 For a service, prefix its usual startup command with `beacon`, then hit an
@@ -262,7 +151,7 @@ To check whether an evaluation produces a span before it reaches DataKit,
 rerun the command with a console copy of the trace export:
 
 ```sh
-OTEL_TRACES_EXPORTER=otlp,console beacon python /tmp/gfeature-python-agent.py
+OTEL_TRACES_EXPORTER=otlp,console beacon python /tmp/gfeature-python-quickstart.py
 ```
 
 ### OpenTelemetry fields
@@ -272,9 +161,9 @@ The instrumentation scope is `gfeature-python`. GFeature attaches
 `feature_flag.provider.name` to its metrics and spans. Your application
 sets the resource attribute `service.name`, for example via `OTEL_SERVICE_NAME`.
 
-| Signal | OTLP metrics and type | OTLP span or span event | Additional metric attributes |
+| Signal | OTLP metrics and type | Span, span event or log | Additional metric attributes |
 | --- | --- | --- | --- |
-| Flag evaluation | `gfeature.evaluations` counter, `gfeature.evaluation.duration` histogram (ms) | `gfeature.evaluate` span | All flag evaluation attributes listed below |
+| Flag evaluation | `gfeature.evaluations` counter, `gfeature.evaluation.duration` histogram (ms) | `gfeature.evaluate` span and correlated log | All flag evaluation attributes listed below |
 | Snapshot refresh | `gfeature.snapshot.refreshes` counter, `gfeature.snapshot.refresh.duration` histogram (ms) | `gfeature.snapshot.refresh` span | `gfeature.outcome` |
 | Center health check | `gfeature.center.health_checks` counter, `gfeature.center.health_check.duration` histogram (ms) | `gfeature.center.health_check` span | `gfeature.outcome` |
 | SSE connection | `gfeature.sse.connections` counter | `gfeature.sse.connect` span | `gfeature.outcome` |
@@ -291,11 +180,11 @@ value to your business analytics through the tracking handler.
 **Flag evaluation attributes** are present on both evaluation metrics and
 the `gfeature.evaluate` span when a resolution is recorded.
 
-| OTLP attributes | Example value |
+| OTLP attributes | Meaning |
 | --- | --- |
-| `feature_flag.key`, `gfeature.flag_key` | `demo.enabled` |
-| `feature_flag.result.variant` | `on`, or an empty string if no variant was returned |
-| `feature_flag.result.reason`, `gfeature.reason` | `TARGETING_MATCH` |
+| `feature_flag.key`, `gfeature.flag_key` | The requested `<FLAG_KEY>` |
+| `feature_flag.result.variant` | The returned variant key, or an empty string when unavailable |
+| `feature_flag.result.reason`, `gfeature.reason` | The reason reported for this evaluation |
 | `gfeature.outcome` | `success` or `error` |
 | `gfeature.error_code`, `error.type` | `FLAG_NOT_FOUND` on an applicable error, or an empty string on success |
 
@@ -305,10 +194,23 @@ the span error status and record an exception.
 The three span events attach to the active span when available and carry the
 same attributes as their corresponding counters.
 
-The direct writer stores `gfeature.evaluations` in the `gfeature` measurement.
+The OTLP receiver stores `gfeature.evaluations` with its metric temporality.
 Group by `feature_flag_key` and `feature_flag_result_variant` for evaluation counts.
 Dotted attribute names become underscore-separated tags. Instrument names retain
 their dots, as in `gfeature.evaluation.duration_count`.
+
+## Local and remote evaluation
+
+Use the [connection settings](#connect-to-dataway) and the same Flag Key and targeting key for both modes.
+
+For the agent example, install the package, `opentelemetry-distro` and `opentelemetry-exporter-otlp-proto-http` in the active virtual environment. Run from the SDK checkout after exporting the flag connection and Metrics settings.
+
+```sh
+GFEATURE_MODE=local_snapshot opentelemetry-instrument python examples/read_flag.py
+GFEATURE_MODE=remote_ofrep opentelemetry-instrument python examples/read_flag.py
+```
+
+A successful read prints the value, variant and reason for this subject. Both `true` and `false` are valid Boolean results.
 
 ## Configuration
 
@@ -350,18 +252,19 @@ available only in local-snapshot mode.
 Pass application-owned providers when GFeature needs a different telemetry
 pipeline from the global one. The application manages exporters and shutdown.
 See [OpenTelemetry Python exporters](https://opentelemetry.io/docs/languages/python/exporters/)
-to configure the tracer and meter providers.
+to configure the tracer, meter and logger providers.
 
 ```python
-from gfeature import TelemetryConfig
+from gfeature import Config, TelemetryConfig
 
 config = Config(
-    project="demo",
-    environment="development",
+    project="<PROJECT_NAME>",
+    environment="<ENVIRONMENT_KEY>",
     initial_snapshot=snapshot,
     telemetry=TelemetryConfig(
         tracer_provider=tracer_provider,
         meter_provider=meter_provider,
+        logger_provider=logger_provider,
     ),
 )
 ```

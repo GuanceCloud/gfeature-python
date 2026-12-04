@@ -16,6 +16,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
 
+from metrics_fixture import make_provider
 from gfeature.integrity import seal_snapshot
 from gfeature import (
     Config,
@@ -61,7 +62,7 @@ def test_provider_resolves_all_openfeature_types() -> None:
         "offVariant": "value",
         "variants": {"value": {"answer": 42}},
     }
-    provider = GFeatureProvider(
+    provider = make_provider(
         Config(
             project="conformance",
             environment="test",
@@ -97,7 +98,7 @@ def test_provider_resolves_all_openfeature_types() -> None:
 
 
 def test_non_interoperable_context_values_return_invalid_context() -> None:
-    provider = GFeatureProvider(
+    provider = make_provider(
         Config(project="conformance", environment="test", initial_snapshot=_snapshot())
     )
     provider.initialize(EvaluationContext())
@@ -177,7 +178,7 @@ def test_remote_ofrep_health_and_dynamic_token() -> None:
         return f"token-{calls}"
 
     try:
-        provider = GFeatureProvider(
+        provider = make_provider(
             Config(
                 endpoint=f"http://127.0.0.1:{server.server_port}",
                 project="remote",
@@ -221,10 +222,10 @@ def test_shutdown_waits_for_in_flight_startup_health_check() -> None:
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    provider = GFeatureProvider(Config(
+    provider = make_provider(Config(
         endpoint=f"http://127.0.0.1:{server.server_port}",
         project="remote", environment="test", mode=Mode.REMOTE_OFREP,
-        telemetry=TelemetryConfig(disabled=True),
+
     ))
     failures: list[BaseException] = []
     closed = threading.Event()
@@ -284,10 +285,10 @@ def test_shutdown_waits_for_in_flight_refresh() -> None:
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    provider = GFeatureProvider(Config(
+    provider = make_provider(Config(
         endpoint=f"http://127.0.0.1:{server.server_port}",
         project="conformance", environment="test", disable_sse=True,
-        refresh_interval=3600, telemetry=TelemetryConfig(disabled=True),
+        refresh_interval=3600,
     ))
     failures: list[BaseException] = []
     closed = threading.Event()
@@ -347,7 +348,7 @@ def test_code_default_uses_caller_default() -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        provider = GFeatureProvider(
+        provider = make_provider(
             Config(
                 endpoint=f"http://127.0.0.1:{server.server_port}",
                 project="remote",
@@ -389,10 +390,10 @@ def test_malformed_remote_error_code_fails_closed() -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        provider = GFeatureProvider(Config(
+        provider = make_provider(Config(
             endpoint=f"http://127.0.0.1:{server.server_port}",
             project="remote", environment="test", mode=Mode.REMOTE_OFREP,
-            telemetry=TelemetryConfig(disabled=True),
+
         ))
         provider.initialize(EvaluationContext())
         details = provider.resolve_boolean_details("remote", False)
@@ -406,9 +407,9 @@ def test_malformed_remote_error_code_fails_closed() -> None:
 
 def test_tracking_treats_explicit_null_targeting_key_as_anonymous() -> None:
     events: list[object] = []
-    provider = GFeatureProvider(Config(
+    provider = make_provider(Config(
         project="conformance", environment="test", initial_snapshot=_snapshot(),
-        tracking_handler=events.append, telemetry=TelemetryConfig(disabled=True),
+        tracking_handler=events.append,
     ))
     try:
         provider.initialize(EvaluationContext())
@@ -423,7 +424,7 @@ def test_tracking_treats_explicit_null_targeting_key_as_anonymous() -> None:
 
 
 def test_provider_through_openfeature_api() -> None:
-    provider = GFeatureProvider(
+    provider = make_provider(
         Config(
             project="conformance",
             environment="test",
@@ -446,7 +447,7 @@ def test_injected_otel_provider_remains_application_owned() -> None:
     tracer_provider.add_span_processor(SimpleSpanProcessor(exporter))
     snapshot = _snapshot()
     snapshot["flags"]["disabled"]["variants"]["zero"] = 0.5
-    provider = GFeatureProvider(
+    provider = make_provider(
         Config(
             project="conformance",
             environment="test",

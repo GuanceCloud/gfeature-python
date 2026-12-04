@@ -10,6 +10,7 @@ import pytest
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.exception import ErrorCode, ProviderNotReadyError
 
+from metrics_fixture import make_provider
 from gfeature import Config, GFeatureProvider
 from gfeature import runtime as snapshot_runtime
 from gfeature.cache import cache_state, load_cache, persist_invalidation
@@ -36,7 +37,7 @@ class SnapshotEndpoint:
         self.snapshot(1)
 
     def provider(self, monkeypatch: pytest.MonkeyPatch) -> GFeatureProvider:
-        provider = GFeatureProvider(self.config)
+        provider = make_provider(self.config)
         monkeypatch.setattr(provider._runtime.transport, "request_json", self.request)
         return provider
 
