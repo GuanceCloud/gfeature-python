@@ -35,6 +35,7 @@ class TelemetryConfig:
     meter_provider: Any | None = None
     exported_pipelines: Callable[[], Collection[str]] | None = None  # Deprecated; ignored.
     logger_provider: Any | None = None
+    metric_metadata_keys: Collection[str] = ()
 
 
 @dataclass(frozen=True)

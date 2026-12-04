@@ -18,6 +18,22 @@ from .resolution import Resolution
 INSTRUMENTATION_NAME = "gfeature-python"
 
 
+_METRIC_KEYS = frozenset(("gfeature.flag_version", "gfeature.snapshot_revision", "gfeature.rule_id", "gfeature.source"))
+_KNOWN_KEYS = _METRIC_KEYS.union((
+    "gfeature.override", "gfeature.prerequisite_flag", "gfeature.prerequisite_variant",
+    "gfeature.evaluation_reason", "gfeature.snapshot_age_ms",
+))
+
+
+def _metadata_name(key: str) -> str:
+    if key in _KNOWN_KEYS:
+        return key.replace(".", "_")
+    return "gfeature_meta_" + "".join(
+        chr(byte) if 97 <= byte <= 122 or 48 <= byte <= 57 else f"_{byte:02x}"
+        for byte in key.encode("utf-8")
+    )
+
+
 def _dataway_metrics_configured() -> bool:
     protocol = os.getenv("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL") or os.getenv("OTEL_EXPORTER_OTLP_PROTOCOL")
     if os.getenv("OTEL_SDK_DISABLED", "").lower() == "true" or (protocol and protocol != "http/protobuf"):
@@ -42,6 +58,7 @@ def _dataway_metrics_configured() -> bool:
 
 class Telemetry:
     def __init__(self, config: Config):
+        self._metric_keys = _METRIC_KEYS.union(config.telemetry.metric_metadata_keys)
         self.enabled = not config.telemetry.disabled
         self.direct = DataKitMeter.configured() if self.enabled else None
         self.metrics_configured = self.enabled and (
@@ -159,8 +176,14 @@ class Telemetry:
             "feature_flag.result.variant": resolution.variant or "",
             "error.type": resolution.error_code,
         }
-        self._evaluations.add(1, result)
-        self._evaluation_duration.record((time.monotonic() - started) * 1000, result)
+        metric_attrs = result.copy()
+        for key, value in resolution.metadata.items():
+            name = _metadata_name(key)
+            result[name] = value
+            if key in self._metric_keys and not (isinstance(value, str) and len(value.encode("utf-8")) > 512):
+                metric_attrs[name] = value
+        self._evaluations.add(1, metric_attrs)
+        self._evaluation_duration.record((time.monotonic() - started) * 1000, metric_attrs)
         self._logs.emit(body="gfeature.evaluate", attributes=result, severity_number=SeverityNumber.INFO)
         span.set_attributes(result)
         if resolution.error_code:

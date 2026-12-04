@@ -97,7 +97,7 @@ class DataKitMeter:
 
     def observe(self, name: str, value: float, attributes: Mapping[str, object], histogram: bool) -> None:
         self._reset_after_fork()
-        labels = {k.replace(".", "_"): str(v) for k, v in attributes.items()}
+        labels = {k.replace(".", "_"): (str(v).lower() if isinstance(v, bool) else str(v)) for k, v in attributes.items()}
         if any(len(v.encode("utf-8", errors="replace")) > 512 for v in labels.values()):
             return
         key = (name, tuple(sorted(labels.items())))
