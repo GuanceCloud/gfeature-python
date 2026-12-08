@@ -17,7 +17,8 @@ def test_backend_checksum_is_required_for_delivery_and_cache(
     payload = (
         Path(__file__).parents[1] / "testdata/snapshot-integrity/backend-checksum.json"
     ).read_bytes()
-    response = Response(200, {}, payload)
+    weak_tag = 'W/"snapshot-5-server_snapshot"'
+    response = Response(200, {"ETag": weak_tag}, payload)
     config = Config(
         "ws1", "prod", endpoint="https://flags.example.test", cache_dir=tmp_path / "live",
         disable_sse=True, refresh_interval=3600, retry_initial=3600, retry_max=3600,
@@ -33,6 +34,12 @@ def test_backend_checksum_is_required_for_delivery_and_cache(
     try:
         live.initialize(EvaluationContext())
         assert live.resolve_string_details("layout", "fallback").value == "紧凑"
+
+        response = Response(304, {"ETag": weak_tag}, b"")
+        live.refresh()
+        response = Response(304, {"ETag": 'W/"snapshot-5-client_eval"'}, b"")
+        with pytest.raises(RuntimeError, match="matching conditional request"):
+            live.refresh()
 
         bare = json.loads(payload)
         integrity = bare.pop("integrity")

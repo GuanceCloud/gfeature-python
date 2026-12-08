@@ -2,10 +2,10 @@
 
 Python 3.10+ server-side OpenFeature Provider for GFeature.
 
-Download the v0.6.0 source, then run the commands below from its root.
+Download the v0.7.0 source, then run the commands below from its root.
 
 ```sh
-git clone --branch v0.6.0 --depth 1 https://github.com/GuanceCloud/gfeature-python.git
+git clone --branch v0.7.0 --depth 1 https://github.com/GuanceCloud/gfeature-python.git
 cd gfeature-python
 ```
 

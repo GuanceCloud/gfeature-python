@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -19,6 +20,11 @@ from .snapshot import Snapshot
 from .telemetry import Telemetry
 from .transport import Transport
 from .workers import DeliveryWorkers
+
+
+def _tag_for_weak_comparison(tag: str) -> str:
+    """Strip W/ only from a valid weak HTTP entity-tag."""
+    return tag[2:] if re.fullmatch(r'W/"[!\x23-\x7e\x80-\xff]*"', tag) else tag
 
 
 @dataclass(frozen=True)
@@ -171,7 +177,9 @@ class SnapshotRuntime:
                     finish(error)
 
     def evaluate(
-        self, flag_key: str, default_value: Any, context: dict[str, Any]
+        self, flag_key: str, default_value: Any, context: dict[str, Any],
+        check: Callable[[Resolution], Resolution] | None = None,
+        failure: Resolution | None = None,
     ) -> Resolution:
         if not self.ready_for_evaluation():
             return error_resolution(
@@ -202,7 +210,11 @@ class SnapshotRuntime:
                 return error_resolution(
                     default_value, "GENERAL", "snapshot exceeded max stale duration"
                 )
-        resolution = snapshot.evaluate(flag_key, default_value, context)
+        resolution = failure or snapshot.evaluate(flag_key, default_value, context)
+        if check and not resolution.error_code:
+            resolution = check(resolution)
+        if resolution.error_code:
+            snapshot.annotate_fallback(flag_key, resolution)
         if stale and not resolution.error_code:
             resolution.reason = "STALE"
         if loaded_at is not None:
@@ -363,7 +375,9 @@ class SnapshotRuntime:
             raise RuntimeError("snapshot request superseded by cache invalidation")
         response_etag = response.headers.get("ETag")
         if response.status == 304:
-            if current is None or not current.etag or (response_etag and response_etag != current.etag):
+            if current is None or not current.etag or (
+                response_etag and _tag_for_weak_comparison(response_etag) != _tag_for_weak_comparison(current.etag)
+            ):
                 raise RuntimeError("snapshot endpoint returned 304 without a matching conditional request")
             self._mark_refresh_success(current.revision, SnapshotSource.ENDPOINT, emit_events)
             return
@@ -379,7 +393,7 @@ class SnapshotRuntime:
         snapshot = Snapshot.from_json(response.body)
         snapshot._verify_delivered_integrity(self._trusted_keys, self.config.require_signed_snapshots)
         self._verify_scope(snapshot)
-        if response_etag and response_etag != snapshot.etag:
+        if response_etag and _tag_for_weak_comparison(response_etag) != _tag_for_weak_comparison(snapshot.etag):
             raise RuntimeError("snapshot response ETag does not match the signed document")
         if snapshot.revision <= self._empty_floor:
             raise RuntimeError(

@@ -13,7 +13,8 @@ from openfeature.hook import Hook
 
 from .config import Config
 from .datakit_metrics import DataKitMeter
-from .resolution import Resolution
+from .decision_observation import active_read
+from .resolution import Resolution, error_resolution
 
 INSTRUMENTATION_NAME = "gfeature-python"
 
@@ -99,16 +100,17 @@ class Telemetry:
         self._tracking = meter.create_counter("gfeature.tracking.events")
 
     @contextmanager
-    def evaluation(self, flag_key: str) -> Iterator[Any]:
+    def evaluation(self, flag_key: str, started: float | None = None) -> Iterator[Any]:
         if not self.enabled:
             yield None
             return
         attributes = self._attributes(
             **{"gfeature.flag_key": flag_key, "feature_flag.key": flag_key}
         )
-        started = time.monotonic()
+        started = time.monotonic() if started is None else started
+        start_ns = time.time_ns() - int((time.monotonic() - started) * 1_000_000_000)
         with self._tracer.start_as_current_span(
-            "gfeature.evaluate", attributes=attributes
+            "gfeature.evaluate", attributes=attributes, start_time=start_ns
         ) as span:
             yield lambda resolution: self._finish_evaluation(
                 span, resolution, started, attributes
@@ -176,8 +178,16 @@ class Telemetry:
             "feature_flag.result.variant": resolution.variant or "",
             "error.type": resolution.error_code,
         }
+        if resolution.error_code:
+            if isinstance(resolution.value, bool):
+                result["gfeature.fallback_boolean"] = resolution.value
+            fallback = resolution.metadata.get("gfeature.fallback_variant")
+            if isinstance(fallback, str):
+                result["gfeature.fallback_variant"] = fallback
         metric_attrs = result.copy()
         for key, value in resolution.metadata.items():
+            if resolution.error_code and key == "gfeature.fallback_variant":
+                continue
             name = _metadata_name(key)
             result[name] = value
             if key in self._metric_keys and not (isinstance(value, str) and len(value.encode("utf-8")) > 512):
@@ -217,6 +227,7 @@ class TelemetryHook(Hook):
         self._telemetry = telemetry
 
     def before(self, hook_context: Any, hints: Any) -> None:
+        hook_context.hook_data["provider_before"] = True
         self._telemetry.record_hook("before", hook_context.flag_key)
         return None
 
@@ -228,3 +239,12 @@ class TelemetryHook(Hook):
 
     def finally_after(self, hook_context: Any, details: Any, hints: Any) -> None:
         self._telemetry.record_hook("finally", hook_context.flag_key)
+        read = active_read.get()
+        if read is not None and hints is read.hints:
+            read.observe(self._telemetry)
+            return
+        if (details.error_code in ("PROVIDER_NOT_READY", "PROVIDER_FATAL")
+                and not hook_context.hook_data.get("provider_before")):
+            with self._telemetry.evaluation(hook_context.flag_key) as finish:
+                if finish:
+                    finish(error_resolution(details.value, details.error_code.value, details.error_message or ""))

@@ -58,38 +58,37 @@ class OfrepClient:
                     default_value, "FLAG_NOT_FOUND", "flag was not found"
                 )
             return error_resolution(default_value, "PARSE_ERROR", str(error))
+
+        def failure(code: str, message: str) -> Resolution:
+            resolution = error_resolution(default_value, code, message)
+            metadata = result.get("metadata")
+            version = metadata.get("gfeature.flag_version") if isinstance(metadata, dict) else None
+            if result.get("key") == flag_key and isinstance(version, str):
+                resolution.metadata["gfeature.flag_version"] = version
+            return resolution
+
         try:
             error_code = _error_code(result)
         except ValueError as error:
-            return error_resolution(default_value, "PARSE_ERROR", str(error))
-        if not 200 <= response.status < 300:
-            code = error_code or "GENERAL"
-            message = str(
-                result.get("errorDetails")
-                or f"remote evaluation returned HTTP {response.status}"
-            )
-            return error_resolution(default_value, code, message)
-        if error_code:
-            return error_resolution(
-                default_value,
-                error_code,
-                str(result.get("errorDetails", "")),
-            )
+            return failure("PARSE_ERROR", str(error))
+        if not 200 <= response.status < 300 or error_code:
+            message = (str(result.get("errorDetails", "")) if 200 <= response.status < 300 else
+                       str(result.get("errorDetails") or f"remote evaluation returned HTTP {response.status}"))
+            return failure(error_code or "GENERAL", message)
         if result.get("key") != flag_key:
-            return error_resolution(
-                default_value,
+            return failure(
                 "PARSE_ERROR",
                 "remote evaluation returned an invalid flag key",
             )
         if "value" not in result and (
             result.get("variant") is not None or result.get("reason") not in (None, "", "DEFAULT", "UNKNOWN")
         ):
-            return error_resolution(default_value, "PARSE_ERROR", "remote evaluation selected a result without a value")
+            return failure("PARSE_ERROR", "remote evaluation selected a result without a value")
         if "value" in result:
             try:
                 validate_json_value(result["value"], "remote value")
             except ValueError as error:
-                return error_resolution(default_value, "PARSE_ERROR", str(error))
+                return failure("PARSE_ERROR", str(error))
         metadata = _metadata(result.get("metadata"))
         variant_raw = result.get("variant")
         variant = variant_raw if isinstance(variant_raw, str) else None

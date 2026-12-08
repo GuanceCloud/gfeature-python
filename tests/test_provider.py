@@ -336,7 +336,7 @@ def test_code_default_uses_caller_default() -> None:
         def do_POST(self) -> None:  # noqa: N802
             payload = b'{"key":"remote","reason":"DEFAULT"}'
             if self.path.endswith("/missing-value"):
-                payload = b'{"key":"missing-value","variant":"B","reason":"SPLIT"}'
+                payload = b'{"key":"missing-value","variant":"B","reason":"SPLIT","metadata":{"gfeature.flag_version":"R5"}}'
             self.send_response(200)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -364,6 +364,7 @@ def test_code_default_uses_caller_default() -> None:
         assert integer.value == 1 << 60
         assert integer.error_code is None
         missing = provider.resolve_string_details("missing-value", "fallback")
+        assert missing.flag_metadata == {"gfeature.flag_version": "R5"}
         assert (missing.value, missing.variant, missing.error_code) == ("fallback", None, ErrorCode.PARSE_ERROR)
         provider.shutdown()
     finally:
@@ -446,7 +447,7 @@ def test_injected_otel_provider_remains_application_owned() -> None:
     tracer_provider = TracerProvider()
     tracer_provider.add_span_processor(SimpleSpanProcessor(exporter))
     snapshot = _snapshot()
-    snapshot["flags"]["disabled"]["variants"]["zero"] = 0.5
+    snapshot["flags"]["disabled"]["variants"].update(zero=0.5, safe=42)
     provider = make_provider(
         Config(
             project="conformance",
@@ -469,6 +470,7 @@ def test_injected_otel_provider_remains_application_owned() -> None:
     evaluation = next(span for span in spans if span.name == "gfeature.evaluate")
     assert evaluation.attributes["gfeature.flag_key"] == "rollout"
     mismatch, = (span for span in spans if span.name == "gfeature.evaluate" and span.attributes["gfeature.flag_key"] == "disabled")
+    assert mismatch.attributes["gfeature.fallback_variant"] == "safe"
     assert mismatch.attributes["gfeature.outcome"] == "error"
     assert mismatch.attributes["gfeature.error_code"] == "TYPE_MISMATCH"
     with tracer_provider.get_tracer("application").start_as_current_span(
@@ -480,3 +482,34 @@ def test_injected_otel_provider_remains_application_owned() -> None:
         for span in exporter.get_finished_spans()
     )
     tracer_provider.shutdown()
+
+def test_openfeature_not_ready_counts_each_call_once_with_its_own_default(monkeypatch) -> None:
+    exporter = InMemorySpanExporter()
+    tracer = TracerProvider()
+    tracer.add_span_processor(SimpleSpanProcessor(exporter))
+    provider = make_provider(Config(project="conformance", environment="test", initial_snapshot=_snapshot(),
+                                    telemetry=TelemetryConfig(tracer_provider=tracer)))
+    initializing, release = threading.Event(), threading.Event()
+    initialize = provider.initialize
+
+    def delayed(context):
+        initializing.set()
+        assert release.wait(5)
+        initialize(context)
+
+    monkeypatch.setattr(provider, "initialize", delayed)
+    try:
+        api.set_provider(provider, domain="fallback-short-circuit")
+        assert initializing.wait(5)
+        client = api.get_client("fallback-short-circuit")
+        for value in (False, True):
+            details = client.get_boolean_details("rollout", value)
+            assert details.error_code == ErrorCode.PROVIDER_NOT_READY
+            assert details.value is value
+        spans = [s for s in exporter.get_finished_spans() if s.name == "gfeature.evaluate"]
+        assert [s.attributes["gfeature.fallback_boolean"] for s in spans] == [False, True]
+        assert all(s.attributes["gfeature.error_code"] == "PROVIDER_NOT_READY" for s in spans)
+    finally:
+        release.set()
+        api.shutdown()
+        tracer.shutdown()

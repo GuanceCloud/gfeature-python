@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 import hashlib
 from pathlib import Path
@@ -15,6 +16,7 @@ from openfeature.provider import AbstractProvider, Metadata
 from openfeature.track import TrackingEventDetails
 
 from .config import Config, Mode
+from .decision_observation import current_read
 from .diagnostics import Diagnostics
 from .ofrep import OfrepClient, evaluation_context as context_map, normalize_object
 from .resolution import Resolution, error_resolution
@@ -200,12 +202,15 @@ class GFeatureProvider(AbstractProvider):
         expected_type: type,
     ) -> Resolution:
         resolution = error_resolution(default_value, "GENERAL", "evaluation failed")
-        with self._telemetry.evaluation(flag_key) as finish:
+        read = current_read(flag_key)
+        with (nullcontext(None) if read else self._telemetry.evaluation(flag_key)) as finish:
             try:
                 try:
                     context = context_map(evaluation_context_value)
                 except (TypeError, ValueError) as error:
                     resolution = error_resolution(default_value, "INVALID_CONTEXT", str(error))
+                    if self._config.mode is not Mode.REMOTE_OFREP:
+                        self._runtime.evaluate(flag_key, default_value, {}, failure=resolution)
                     return resolution
                 if not self._runtime.ready_for_evaluation():
                     resolution = error_resolution(
@@ -215,15 +220,21 @@ class GFeatureProvider(AbstractProvider):
                     )
                 elif self._config.mode is Mode.REMOTE_OFREP:
                     resolution = self._ofrep.evaluate(flag_key, default_value, context)
+                    if not resolution.error_code:
+                        version = resolution.metadata.get("gfeature.flag_version")
+                        resolution = _checked_resolution(resolution, default_value, expected_type)
+                        if resolution.error_code and isinstance(version, str):
+                            resolution.metadata["gfeature.flag_version"] = version
                 else:
                     resolution = self._runtime.evaluate(
-                        flag_key, default_value, context
+                        flag_key, default_value, context,
+                        check=lambda raw: _checked_resolution(raw, default_value, expected_type),
                     )
-                if not resolution.error_code:
-                    resolution = _checked_resolution(resolution, default_value, expected_type)
                 return resolution
             finally:
-                if finish:
+                if read:
+                    read.observe(self._telemetry, resolution)
+                elif finish:
                     finish(resolution)
 
     @staticmethod

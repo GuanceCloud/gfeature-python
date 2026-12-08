@@ -276,7 +276,7 @@ def _condition_matches(condition: dict[str, Any], context: dict[str, Any]) -> bo
 
 def values_equal(left: Any, right: Any) -> bool:
     if _numbers(left, right):
-        return float(left) == float(right)
+        return bool(left == right)
     if type(left) is not type(right):
         return False
     if isinstance(left, dict):

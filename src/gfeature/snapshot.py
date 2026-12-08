@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from .evaluator import evaluate
+from .evaluator import evaluate, values_equal
 from .integrity import verify_integrity
 from .jsonutil import dumps, loads
 from .resolution import Resolution
@@ -79,6 +79,17 @@ class Snapshot:
         context: dict[str, Any] | None = None,
     ) -> Resolution:
         return evaluate(self._data, flag_key, default_value, context)
+
+    def annotate_fallback(self, flag_key: str, result: Resolution) -> None:
+        flag = self._data["flags"].get(flag_key)
+        if not flag or not result.error_code:
+            return
+        version = flag.get("metadata", {}).get("gfeature.flag_version")
+        if isinstance(version, str):
+            result.metadata["gfeature.flag_version"] = version
+        matches = [key for key, value in flag["variants"].items() if values_equal(value, result.value)]
+        if len(matches) == 1:
+            result.metadata["gfeature.fallback_variant"] = matches[0]
 
     def evaluate_at(
         self,
