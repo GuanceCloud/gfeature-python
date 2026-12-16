@@ -192,6 +192,7 @@ class GFeatureProvider(AbstractProvider):
         return self._runtime.diagnostics()
 
     def update_trusted_signing_keys(self, keys: dict[str, Any]) -> None:
+        """Deprecated. Always raises because snapshot signing is disabled."""
         self._runtime.update_trusted_signing_keys(keys)
 
     def _resolve(

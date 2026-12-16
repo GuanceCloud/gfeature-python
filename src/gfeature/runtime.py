@@ -394,7 +394,7 @@ class SnapshotRuntime:
         snapshot._verify_delivered_integrity(self._trusted_keys, self.config.require_signed_snapshots)
         self._verify_scope(snapshot)
         if response_etag and _tag_for_weak_comparison(response_etag) != _tag_for_weak_comparison(snapshot.etag):
-            raise RuntimeError("snapshot response ETag does not match the signed document")
+            raise RuntimeError("snapshot response ETag does not match the snapshot document")
         if snapshot.revision <= self._empty_floor:
             raise RuntimeError(
                 f"snapshot revision {snapshot.revision} is at or below empty-view revision {self._empty_floor}"

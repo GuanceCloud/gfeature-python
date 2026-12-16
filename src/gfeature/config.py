@@ -59,6 +59,7 @@ class Config:
     initial_snapshot: Mapping[str, Any] | None = None
     disable_sse: bool = False
     disable_remote_health_check: bool = False
+    # Deprecated compatibility fields. Only empty keys and False are accepted.
     trusted_signing_keys: Mapping[str, Any] = field(default_factory=dict)
     require_signed_snapshots: bool = False
     snapshot_revision_guard: SnapshotRevisionGuard | None = None
